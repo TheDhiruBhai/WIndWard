@@ -60,6 +60,11 @@ void AWindwardSimulation::BeginPlay()
 	Metrics.Money = StartingMoney;
 	TotalHours = StartHour;
 
+	// First month's smoke drifts with the prevailing wind at medium strength.
+	TodayWindTowardDegrees = PrevailingWindTowardDegrees;
+	PlumeDir = FVector2D(FMath::Cos(FMath::DegreesToRadians(PrevailingWindTowardDegrees)), FMath::Sin(FMath::DegreesToRadians(PrevailingWindTowardDegrees)));
+	PlumePush = 1.0f;
+
 	InitGrid();
 	BuildStartingTown();
 	RebuildNetworks();
@@ -535,6 +540,13 @@ void AWindwardSimulation::StepHour()
 	{
 		const float R = NextRandom();
 		TodayWind = R < CalmDayChance ? EWindwardWind::Calm : R < 1.0f - StrongDayChance ? EWindwardWind::Medium : EWindwardWind::Strong;
+
+		// Today's direction wobbles around the prevailing wind; the month's average sets the smoke plume.
+		TodayWindTowardDegrees = PrevailingWindTowardDegrees + (NextRandom() * 2.0f - 1.0f) * DailyWindWobbleDegrees;
+		const float Rad = FMath::DegreesToRadians(TodayWindTowardDegrees);
+		MonthWindSum += FVector2D(FMath::Cos(Rad), FMath::Sin(Rad));
+		MonthWindFactorSum += WindFactor();
+		++MonthWindDays;
 	}
 
 	const float Sun = IsDaylight(Hour) ? SolarDaylightFactor : 0.0f;
@@ -711,6 +723,7 @@ void AWindwardSimulation::StepMonth()
 		BlackoutMonths.RemoveAt(0);
 	}
 
+	UpdatePlumeFromMonth();
 	RecalculateEnvironment();
 
 	// ----- Money -----
@@ -785,9 +798,9 @@ void AWindwardSimulation::StepMonth()
 	{
 		int32 G7, G9, G11, G13;
 		GetGoalStars(G7, G9, G11, G13);
-		UE_LOG(LogTemp, Display, TEXT("Windward %02d/%d | Clean %.0f%% [%d] | Jobs %.0f%% [%d] | Happiness %.0f [%d] | CO2 %.0f of %.0f t [%d] | Money %d (%+d) | People %d | Buildings %d | Blackout months %d"),
+		UE_LOG(LogTemp, Display, TEXT("Windward %02d/%d | Clean %.0f%% [%d] | Jobs %.0f%% [%d] | Happiness %.0f [%d] | CO2 %.0f of %.0f t [%d] | Money %d (%+d) | People %d | Buildings %d | Blackout months %d | Smoke drift %.0f deg push %.2f"),
 			Metrics.Month, Metrics.Year, LastMonthCleanPercent, G7, Metrics.JobsPercent, G9, Metrics.Happiness, G11,
-			Metrics.CO2UsedTonnes, Metrics.CarbonBudgetTonnes, G13, Metrics.Money, Metrics.LastMonthNet, Metrics.Population, Buildings.Num(), Metrics.BlackoutMonthsInLastYear);
+			Metrics.CO2UsedTonnes, Metrics.CarbonBudgetTonnes, G13, Metrics.Money, Metrics.LastMonthNet, Metrics.Population, Buildings.Num(), Metrics.BlackoutMonthsInLastYear, Metrics.SmokeDriftDegrees, Metrics.SmokePush);
 	}
 	OnMonthPassed.Broadcast(Metrics);
 	CheckGameEnd();
@@ -910,8 +923,40 @@ void AWindwardSimulation::RecalculateEnvironment()
 		const bool bActive = D->Role != EWindwardRole::CoalPlant || B.bOpen;
 		if (bActive && D->Pollution > 0.0f)
 		{
+			// Smoke drifts with the wind: it reaches further downwind and less far upwind (an egg-shaped plume).
+			float Down, Up, Strength;
+			PlumeMultipliers(Down, Up, Strength);
 			const float R = static_cast<float>(D->PollutionRadius);
-			ForEachInRing(B, D->PollutionRadius, [&](int32 I, float Dist) { PollutionLayer[I] += D->Pollution * (1.0f - Dist / (R + 1.0f)); });
+			const int32 Reach = FMath::CeilToInt(R * FMath::Max(Down, 1.0f));
+			const FVector2D Perp(-PlumeDir.Y, PlumeDir.X);
+			const int32 X1 = B.Origin.X + B.Size.X - 1;
+			const int32 Y1 = B.Origin.Y + B.Size.Y - 1;
+			for (int32 Y = FMath::Max(0, B.Origin.Y - Reach); Y <= FMath::Min(Height - 1, Y1 + Reach); ++Y)
+			{
+				for (int32 X = FMath::Max(0, B.Origin.X - Reach); X <= FMath::Min(Width - 1, X1 + Reach); ++X)
+				{
+					// Offset from the nearest point of the footprint.
+					const int32 OffX = X < B.Origin.X ? X - B.Origin.X : X > X1 ? X - X1 : 0;
+					const int32 OffY = Y < B.Origin.Y ? Y - B.Origin.Y : Y > Y1 ? Y - Y1 : 0;
+					const FVector2D V(static_cast<double>(OffX), static_cast<double>(OffY));
+					if (R <= 0.0f)
+					{
+						if (V.IsNearlyZero())
+						{
+							PollutionLayer[Idx(FIntPoint(X, Y))] += D->Pollution * Strength;
+						}
+						continue;
+					}
+					const float Along = FVector2D::DotProduct(V, PlumeDir);
+					const float Across = FVector2D::DotProduct(V, Perp);
+					const float AlongReach = R * (Along >= 0.0f ? Down : Up);
+					const float Dist = R * FMath::Sqrt(FMath::Square(Along / FMath::Max(AlongReach, 0.01f)) + FMath::Square(Across / R));
+					if (Dist <= R)
+					{
+						PollutionLayer[Idx(FIntPoint(X, Y))] += D->Pollution * Strength * (1.0f - Dist / (R + 1.0f));
+					}
+				}
+			}
 		}
 		if (bActive && D->NoisePenalty > 0)
 		{
@@ -1085,6 +1130,9 @@ void AWindwardSimulation::RefreshMetrics()
 	Metrics.Month = static_cast<int32>(MonthIndex % 12) + 1;
 	Metrics.Hour = static_cast<int32>(TotalHours % 24);
 	Metrics.Wind = TodayWind;
+	Metrics.WindTowardDegrees = FMath::UnwindDegrees(TodayWindTowardDegrees);
+	Metrics.SmokeDriftDegrees = FMath::RadiansToDegrees(FMath::Atan2(static_cast<float>(PlumeDir.Y), static_cast<float>(PlumeDir.X)));
+	Metrics.SmokePush = PlumePush;
 	Metrics.bDaylight = IsDaylight(Metrics.Hour);
 
 	Metrics.CleanPowerPercent = MonthUsedKWh > 0.0f ? MonthCleanKWh / MonthUsedKWh * 100.0f : LastMonthCleanPercent;
@@ -1098,6 +1146,43 @@ void AWindwardSimulation::RefreshMetrics()
 		BlackoutCount += bB ? 1 : 0;
 	}
 	Metrics.BlackoutMonthsInLastYear = BlackoutCount + (MonthBlackoutHours > 0 ? 1 : 0);
+}
+
+void AWindwardSimulation::UpdatePlumeFromMonth()
+{
+	if (MonthWindDays > 0)
+	{
+		const FVector2D Avg = MonthWindSum / static_cast<double>(MonthWindDays);
+		const float Steadiness = FMath::Clamp(static_cast<float>(Avg.Size()), 0.0f, 1.0f);
+		if (Avg.SizeSquared() > KINDA_SMALL_NUMBER)
+		{
+			PlumeDir = Avg.GetSafeNormal();
+		}
+		const float AvgFactor = MonthWindFactorSum / MonthWindDays;
+		PlumePush = FMath::Clamp(Steadiness * AvgFactor / FMath::Max(static_cast<float>(WindFactors.Y), 0.01f), 0.0f, 2.0f);
+	}
+	MonthWindSum = FVector2D::ZeroVector;
+	MonthWindFactorSum = 0.0f;
+	MonthWindDays = 0;
+	bEnvironmentDirty = true;
+}
+
+void AWindwardSimulation::PlumeMultipliers(float& Down, float& Up, float& Strength) const
+{
+	// Push 0 = calm (round, heavier), 1 = medium (Down x2, Up x0.5), 2 = strong (longer, thinner).
+	Down = 1.0f + (DownwindStretch - 1.0f) * PlumePush;
+	Up = FMath::Max(0.25f, 1.0f - (1.0f - UpwindShrink) * FMath::Min(PlumePush, 1.0f));
+	Strength = 1.0f / FMath::Sqrt(FMath::Max(Down * Up, 0.01f));
+	if (PlumePush < 1.0f)
+	{
+		Strength *= 1.0f + CalmPollutionBoost * (1.0f - PlumePush);
+	}
+}
+
+void AWindwardSimulation::GetPlumeShape(float& DriftTowardDegrees, float& DownwindReach, float& UpwindReach, float& StrengthMultiplier) const
+{
+	DriftTowardDegrees = FMath::RadiansToDegrees(FMath::Atan2(static_cast<float>(PlumeDir.Y), static_cast<float>(PlumeDir.X)));
+	PlumeMultipliers(DownwindReach, UpwindReach, StrengthMultiplier);
 }
 
 void AWindwardSimulation::GetGoalStars(int32& Goal7, int32& Goal9, int32& Goal11, int32& Goal13) const
@@ -1527,7 +1612,17 @@ void AWindwardSimulation::DrawDebugLayers() const
 		return;
 	}
 	const float Tile = GridManager->TileSize;
-	const float Z = GridManager->GetGroundZ();
+
+	// Wind arrows near the grid corner: white = today's wind, brown = where smoke drifts this month.
+	{
+		const FVector Corner = GridManager->GridToWorld(FIntPoint(2, 2)) + FVector(0, 0, Tile * 1.5f);
+		const float TodayRad = FMath::DegreesToRadians(TodayWindTowardDegrees);
+		const FVector TodayDir(FMath::Cos(TodayRad), FMath::Sin(TodayRad), 0.0f);
+		DrawDebugDirectionalArrow(World, Corner, Corner + TodayDir * Tile * 3.0f, Tile, FColor::White, false, -1.0f, 0, 6.0f);
+		const FVector SmokeDir(PlumeDir.X, PlumeDir.Y, 0.0f);
+		const FVector Low = Corner - FVector(0, 0, Tile * 0.6f);
+		DrawDebugDirectionalArrow(World, Low, Low + SmokeDir * Tile * (1.5f + 1.5f * PlumePush), Tile * 0.8f, FColor(150, 120, 90), false, -1.0f, 0, 5.0f);
+	}
 
 	for (int32 Y = 0; Y < Height; ++Y)
 	{
@@ -1579,8 +1674,8 @@ void AWindwardSimulation::ShowDebugText() const
 	const FWindwardMetrics& M = Metrics;
 
 	const TArray<FString> Lines = {
-		FString::Printf(TEXT("WINDWARD  %02d/%d  %02d:00  %s wind  %s  x%.0f%s"), M.Month, M.Year, M.Hour, WindNames[static_cast<int32>(M.Wind)],
-			M.bDaylight ? TEXT("day") : TEXT("night"), Speed, bPaused ? TEXT(" PAUSED") : TEXT("")),
+		FString::Printf(TEXT("WINDWARD  %02d/%d  %02d:00  %s wind toward %.0f deg (smoke drifts %.0f deg, push %.1f)  %s  x%.0f%s"), M.Month, M.Year, M.Hour, WindNames[static_cast<int32>(M.Wind)],
+			M.WindTowardDegrees, M.SmokeDriftDegrees, M.SmokePush, M.bDaylight ? TEXT("day") : TEXT("night"), Speed, bPaused ? TEXT(" PAUSED") : TEXT("")),
 		FString::Printf(TEXT("Goal 7  Clean Power %.0f%% (target %.0f%%)  blackout months %d  [%d/3]"), M.CleanPowerPercent, CleanPowerTarget, M.BlackoutMonthsInLastYear, G7),
 		FString::Printf(TEXT("Goal 9  Jobs %.0f%% (%d of %d workers, target %.0f%%)  [%d/3]"), M.JobsPercent, M.Employed, M.Workers, JobsTarget, G9),
 		FString::Printf(TEXT("Goal 11 Happiness %.0f (target %.0f)  market %s  people %d  [%d/3]"), M.Happiness, HappinessTarget, MarketNames[static_cast<int32>(M.Market)], M.Population, G11),

@@ -132,6 +132,12 @@ struct FWindwardMetrics
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Time") int32 Hour = 8;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Time") int32 MonthsElapsed = 0;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Time") EWindwardWind Wind = EWindwardWind::Medium;
+	/** Today's wind direction: degrees the wind blows TOWARD on the grid (0 = +X, 90 = +Y). For the HUD wind arrow. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Time") float WindTowardDegrees = 180.0f;
+	/** Direction smoke drifts this month (last month's average wind), in the same degrees. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Time") float SmokeDriftDegrees = 180.0f;
+	/** How hard smoke is pushed this month: 0 = calm (round cloud), 1 = medium, 2 = strong (long thin plume). */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Time") float SmokePush = 1.0f;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Time") bool bDaylight = true;
 
 	// Goal 7: clean energy
@@ -284,6 +290,29 @@ public:
 	/** Chance of a strong-wind day. The rest are medium. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Energy", meta = (ClampMin = "0", ClampMax = "1"))
 	float StrongDayChance = 0.4f;
+
+	/**
+	 * Direction the wind usually blows TOWARD, in degrees on the grid: 0 = toward +X, 90 = toward +Y, 180 = toward -X.
+	 * Default 180: wind from the east, so the starting coal plant's smoke drifts over the town.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Wind and Pollution")
+	float PrevailingWindTowardDegrees = 180.0f;
+
+	/** Each day's direction varies up to this many degrees either side of the prevailing wind. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Wind and Pollution", meta = (ClampMin = "0", ClampMax = "180"))
+	float DailyWindWobbleDegrees = 45.0f;
+
+	/** How far smoke reaches downwind, as a multiple of the source's pollution radius (on a medium-wind month). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Wind and Pollution", meta = (ClampMin = "1"))
+	float DownwindStretch = 2.0f;
+
+	/** How far smoke reaches upwind, as a multiple of the radius (on a medium-wind month). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Wind and Pollution", meta = (ClampMin = "0.1", ClampMax = "1"))
+	float UpwindShrink = 0.5f;
+
+	/** Extra pollution strength in a fully calm month, when smoke sits round the source (0.25 = 25% heavier). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Wind and Pollution", meta = (ClampMin = "0"))
+	float CalmPollutionBoost = 0.25f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Energy")
 	float RooftopSolarKW = 5.0f;
@@ -516,6 +545,13 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Windward|Query")
 	float GetCarbonPaybackDays(int32 BuildingId) const;
 
+	/**
+	 * This month's smoke plume shape, for the placement preview: drift direction (degrees toward),
+	 * and how far smoke reaches downwind and upwind as multiples of a building's pollution radius.
+	 */
+	UFUNCTION(BlueprintPure, Category = "Windward|Query")
+	void GetPlumeShape(float& DriftTowardDegrees, float& DownwindReach, float& UpwindReach, float& StrengthMultiplier) const;
+
 	/** 0-3 stars per goal, from the design doc scorecard rules. */
 	UFUNCTION(BlueprintPure, Category = "Windward|Query")
 	void GetGoalStars(int32& Goal7, int32& Goal9, int32& Goal11, int32& Goal13) const;
@@ -613,4 +649,14 @@ private:
 	float CoalReferenceCO2PerMWh = 1.0f;
 	int32 HomesInMarketRing = 0;
 	EWindwardWind TodayWind = EWindwardWind::Medium;
+
+	// Wind direction and this month's smoke plume.
+	float TodayWindTowardDegrees = 180.0f;
+	FVector2D MonthWindSum = FVector2D::ZeroVector;
+	float MonthWindFactorSum = 0.0f;
+	int32 MonthWindDays = 0;
+	FVector2D PlumeDir = FVector2D(-1.0f, 0.0f);
+	float PlumePush = 1.0f;
+	void UpdatePlumeFromMonth();
+	void PlumeMultipliers(float& Down, float& Up, float& Strength) const;
 };

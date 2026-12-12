@@ -94,6 +94,14 @@ Every in-game hour, sun and wind power go to the town first. Spare power charges
 - Adds coal CO₂ to the carbon budget.
 - Checks win and lose.
 
+## Wind and smoke
+
+Pollution drifts with the wind instead of spreading in a circle. It reaches twice as far downwind and half as far upwind, based on the previous month's average wind. A calm month gives a round, heavier cloud; a strong, steady month gives a long, thin plume.
+
+- **Settings:** on the simulation actor under Windward → Tuning → Wind and Pollution. `PrevailingWindTowardDegrees` is the usual direction the wind blows toward, on the grid: 0 = +X, 90 = +Y, 180 = -X. The default of 180 blows the coal plant's smoke over the starting town. The other settings are the daily wobble, the downwind stretch, the upwind shrink and the calm boost.
+- **For the UI:** `Wind Toward Degrees`, `Smoke Drift Degrees` and `Smoke Push` in Windward Metrics, and `Get Plume Shape` for the placement preview.
+- **Debug view:** two arrows near the grid corner. White is today's wind; brown is where smoke drifts this month.
+
 ## Not done yet
 
 - Real UI widgets: the on-screen debug text stands in for them.
