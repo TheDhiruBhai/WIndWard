@@ -31,6 +31,11 @@ AWindwardSimulation::AWindwardSimulation()
 {
 	PrimaryActorTick.bCanEverTick = true;
 	RootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
+
+#if WITH_EDITORONLY_DATA
+	// The simulation runs the whole city, so World Partition must never stream it out.
+	bIsSpatiallyLoaded = false;
+#endif
 }
 
 template <typename Fn>

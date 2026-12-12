@@ -20,7 +20,7 @@ void AWindwardHUD::DrawHUD()
 	if (!bShotTaken && GetWorld() && GetWorld()->GetTimeSeconds() > 12.0f && FParse::Param(FCommandLine::Get(), TEXT("WindwardShot")))
 	{
 		bShotTaken = true;
-		FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / TEXT("Screenshots/WindwardShot.png"), false, false);
+		FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / TEXT("Screenshots/WindwardShot.png"), true, false);
 	}
 
 	if (!bShowWindDial || !Canvas)
