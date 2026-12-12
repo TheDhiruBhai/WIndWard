@@ -6,15 +6,21 @@
 
 class AGridManager;
 class AStaticMeshActor;
+class AWindwardSimulation;
 class UMaterialInstanceDynamic;
 class UMaterialInterface;
 class UStaticMesh;
+class UWindwardBuildingData;
 
 UENUM(BlueprintType)
 enum class EPlacementMode : uint8
 {
-	Building UMETA(DisplayName = "Building Placement"),
-	Road     UMETA(DisplayName = "Road Placement")
+	Building     UMETA(DisplayName = "Building Placement"),
+	Road         UMETA(DisplayName = "Road Placement"),
+	PowerLine    UMETA(DisplayName = "Power Line"),
+	ZoneHomes    UMETA(DisplayName = "Homes Zone"),
+	ZoneIndustry UMETA(DisplayName = "Industry Zone"),
+	Bulldoze     UMETA(DisplayName = "Bulldoze")
 };
 
 UCLASS(Blueprintable)
@@ -61,6 +67,56 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Placement")
 	void CancelRoadDrag();
 
+	// ---------- Windward simulation hooks (used when an AWindwardSimulation is in the level) ----------
+
+	/** Buildings the player can pick with Q / E (or from the UI). The first one is selected at start. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward")
+	TArray<TObjectPtr<UWindwardBuildingData>> BuildMenu;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward")
+	TObjectPtr<UWindwardBuildingData> SelectedBuilding;
+
+	/** R toggles. Swaps the footprint's width and depth. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward")
+	bool bRotateBuilding = false;
+
+	UFUNCTION(BlueprintCallable, Category = "Windward")
+	void SelectBuildingData(UWindwardBuildingData* Data);
+
+	UFUNCTION(BlueprintCallable, Category = "Windward")
+	void SelectPowerLineMode();
+
+	UFUNCTION(BlueprintCallable, Category = "Windward")
+	void SelectHomesZoneMode();
+
+	UFUNCTION(BlueprintCallable, Category = "Windward")
+	void SelectIndustryZoneMode();
+
+	UFUNCTION(BlueprintCallable, Category = "Windward")
+	void SelectBulldozeMode();
+
+	UFUNCTION(BlueprintCallable, Category = "Windward")
+	void NextBuilding();
+
+	UFUNCTION(BlueprintCallable, Category = "Windward")
+	void PreviousBuilding();
+
+	UFUNCTION(BlueprintCallable, Category = "Windward")
+	void ToggleRotate();
+
+	UFUNCTION(BlueprintCallable, Category = "Windward")
+	void TogglePause();
+
+	/** Cycles 1x, 2x, 4x, 8x. */
+	UFUNCTION(BlueprintCallable, Category = "Windward")
+	void CycleSpeed();
+
+	UFUNCTION(BlueprintPure, Category = "Windward")
+	AWindwardSimulation* GetSimulation() const;
+
+	UFUNCTION(BlueprintPure, Category = "Windward")
+	FIntPoint GetHoveredCell() const { return HoveredCell; }
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaTime) override;
@@ -75,6 +131,15 @@ private:
 	void ApplyRoadTransformAndUV(AStaticMeshActor* RoadActor, UMaterialInstanceDynamic* RoadMID, const FIntPoint& StartCell, const FIntPoint& EndCell) const;
 	void HandleLeftClick();
 	void PlaceBuildingAtCell(const FIntPoint& Cell);
+	void HandleAreaClick(const FIntPoint& ClickedCell);
+	void ShowMessage(const FString& Text, const FColor& Color = FColor(255, 150, 120)) const;
+	bool IsAreaMode() const;
+
+	UPROPERTY()
+	TObjectPtr<AWindwardSimulation> Simulation;
+
+	bool bIsDraggingArea = false;
+	FIntPoint AreaStartCell = FIntPoint::ZeroValue;
 
 	UPROPERTY()
 	TObjectPtr<AGridManager> GridManager;

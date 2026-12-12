@@ -11,6 +11,9 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "UObject/ConstructorHelpers.h"
+#include "Engine/Engine.h"
+#include "WindwardBuildingData.h"
+#include "WindwardSimulation.h"
 
 ACityPlayerController::ACityPlayerController()
 {
@@ -47,6 +50,11 @@ void ACityPlayerController::BeginPlay()
 	SetInputMode(InputMode);
 
 	GridManager = Cast<AGridManager>(UGameplayStatics::GetActorOfClass(GetWorld(), AGridManager::StaticClass()));
+	Simulation = Cast<AWindwardSimulation>(UGameplayStatics::GetActorOfClass(GetWorld(), AWindwardSimulation::StaticClass()));
+	if (!SelectedBuilding && BuildMenu.Num() > 0)
+	{
+		SelectedBuilding = BuildMenu[0];
+	}
 	EnsureAssetsLoaded();
 	EnsureGhostBuildingActor();
 }
@@ -64,6 +72,17 @@ void ACityPlayerController::SetupInputComponent()
 	InputComponent->BindKey(EKeys::Two, IE_Pressed, this, &ACityPlayerController::SelectRoadMode);
 	InputComponent->BindKey(EKeys::Escape, IE_Pressed, this, &ACityPlayerController::CancelRoadDrag);
 	InputComponent->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &ACityPlayerController::HandleLeftClick);
+
+	// Windward controls.
+	InputComponent->BindKey(EKeys::Three, IE_Pressed, this, &ACityPlayerController::SelectPowerLineMode);
+	InputComponent->BindKey(EKeys::Four, IE_Pressed, this, &ACityPlayerController::SelectHomesZoneMode);
+	InputComponent->BindKey(EKeys::Five, IE_Pressed, this, &ACityPlayerController::SelectIndustryZoneMode);
+	InputComponent->BindKey(EKeys::Six, IE_Pressed, this, &ACityPlayerController::SelectBulldozeMode);
+	InputComponent->BindKey(EKeys::Q, IE_Pressed, this, &ACityPlayerController::PreviousBuilding);
+	InputComponent->BindKey(EKeys::E, IE_Pressed, this, &ACityPlayerController::NextBuilding);
+	InputComponent->BindKey(EKeys::R, IE_Pressed, this, &ACityPlayerController::ToggleRotate);
+	InputComponent->BindKey(EKeys::SpaceBar, IE_Pressed, this, &ACityPlayerController::TogglePause);
+	InputComponent->BindKey(EKeys::T, IE_Pressed, this, &ACityPlayerController::CycleSpeed);
 }
 
 void ACityPlayerController::EnsureAssetsLoaded()
@@ -125,16 +144,13 @@ void ACityPlayerController::EnsureGhostBuildingActor()
 
 void ACityPlayerController::SelectBuildingMode()
 {
-	if (bIsDraggingRoad)
-	{
-		CancelRoadDrag();
-	}
-
+	CancelRoadDrag();
 	CurrentMode = EPlacementMode::Building;
 }
 
 void ACityPlayerController::SelectRoadMode()
 {
+	bIsDraggingArea = false;
 	CurrentMode = EPlacementMode::Road;
 	if (GhostBuildingActor)
 	{
@@ -144,6 +160,7 @@ void ACityPlayerController::SelectRoadMode()
 
 void ACityPlayerController::CancelRoadDrag()
 {
+	bIsDraggingArea = false;
 	if (bIsDraggingRoad)
 	{
 		if (RoadPreviewActor)
@@ -211,6 +228,11 @@ void ACityPlayerController::Tick(float DeltaTime)
 		}
 	}
 
+	if (!Simulation)
+	{
+		Simulation = Cast<AWindwardSimulation>(UGameplayStatics::GetActorOfClass(GetWorld(), AWindwardSimulation::StaticClass()));
+	}
+
 	bHasValidCursorHit = TraceCursorToGround(LastGroundHitLocation);
 	if (bHasValidCursorHit)
 	{
@@ -251,18 +273,37 @@ void ACityPlayerController::UpdateBuildingPreview(const FVector& GroundLocation)
 	}
 
 	const FIntPoint Cell = GridManager->WorldToGrid(GroundLocation);
-	const FVector SnappedCenter = GridManager->GridToWorld(Cell);
 	const float TileSize = GridManager->TileSize;
+
+	// With the Windward simulation, the ghost covers the selected building's whole footprint.
+	FIntPoint Size(1, 1);
+	if (Simulation && SelectedBuilding)
+	{
+		Size = bRotateBuilding ? FIntPoint(SelectedBuilding->Footprint.Y, SelectedBuilding->Footprint.X) : SelectedBuilding->Footprint;
+	}
+	const FVector SnappedCenter = GridManager->GridToWorld(Cell) + FVector((Size.X - 1) * TileSize * 0.5f, (Size.Y - 1) * TileSize * 0.5f, 0.0f);
 
 	// Engine/BasicShapes/Cube is 100x100x100 centered at origin; lift by TileSize*0.5 to rest on the ground.
 	const FVector GhostLoc = SnappedCenter + FVector(0.0f, 0.0f, TileSize * 0.5f);
-	const FVector GhostScale(TileSize / 100.0f);
+	const FVector GhostScale(Size.X * TileSize / 100.0f, Size.Y * TileSize / 100.0f, TileSize / 100.0f);
 
 	GhostBuildingActor->SetActorLocationAndRotation(GhostLoc, FRotator::ZeroRotator);
 	GhostBuildingActor->SetActorScale3D(GhostScale);
 	GhostBuildingActor->SetActorHiddenInGame(false);
 
-	const bool bIsFree = GridManager->IsCellValidAndFree(Cell);
+	bool bIsFree = GridManager->IsCellValidAndFree(Cell);
+	if (Simulation && SelectedBuilding)
+	{
+		FText Reason;
+		bIsFree = Simulation->CanPlaceBuilding(SelectedBuilding, Cell, bRotateBuilding, Reason);
+		if (GEngine)
+		{
+			const FString Line = FString::Printf(TEXT("%s  |  %d coins  |  %s"),
+				*SelectedBuilding->DisplayName.ToString(), SelectedBuilding->Cost,
+				bIsFree ? TEXT("Fits") : *Reason.ToString());
+			GEngine->AddOnScreenDebugMessage(0x5757A000ull, 0.0f, bIsFree ? FColor(120, 230, 140) : FColor(255, 130, 110), Line);
+		}
+	}
 	if (GhostBuildingMID)
 	{
 		GhostBuildingMID->SetVectorParameterValue(TEXT("Color"), bIsFree ? GhostFreeColor : GhostBlockedColor);
@@ -335,10 +376,27 @@ void ACityPlayerController::HandleLeftClick()
 
 	if (CurrentMode == EPlacementMode::Building)
 	{
+		if (Simulation && SelectedBuilding)
+		{
+			FText Reason;
+			if (!Simulation->CanPlaceBuilding(SelectedBuilding, ClickedCell, bRotateBuilding, Reason))
+			{
+				ShowMessage(Reason.ToString());
+				return;
+			}
+			Simulation->PlaceBuilding(SelectedBuilding, ClickedCell, bRotateBuilding, true, true);
+			return;
+		}
 		if (GridManager->IsCellValidAndFree(ClickedCell))
 		{
 			PlaceBuildingAtCell(ClickedCell);
 		}
+		return;
+	}
+
+	if (IsAreaMode())
+	{
+		HandleAreaClick(ClickedCell);
 		return;
 	}
 
@@ -392,6 +450,31 @@ void ACityPlayerController::HandleLeftClick()
 		const FVector StartWorld = GridManager->GridToWorld(RoadStartCell);
 		const FVector EndWorld = GridManager->GridToWorld(EndCell);
 		const TArray<FIntPoint> OverlappedCells = GridManager->GetCellsOverlappedBySegment(StartWorld, EndWorld, GridManager->TileSize);
+
+		if (Simulation)
+		{
+			// Roads cost money and can't run through buildings.
+			int32 NewCells = 0;
+			for (const FIntPoint& Cell : OverlappedCells)
+			{
+				FWindwardBuilding Existing;
+				if (Simulation->GetBuildingAt(Cell, Existing))
+				{
+					ShowMessage(TEXT("A road can't go through a building."));
+					CancelRoadDrag();
+					return;
+				}
+				NewCells += Simulation->HasRoad(Cell) ? 0 : 1;
+			}
+			if (Simulation->GetMetrics().Money < NewCells * Simulation->RoadCostPerCell)
+			{
+				ShowMessage(FString::Printf(TEXT("Not enough money: this road costs %d."), NewCells * Simulation->RoadCostPerCell));
+				CancelRoadDrag();
+				return;
+			}
+			Simulation->AddRoadCells(OverlappedCells, true, false);
+		}
+
 		for (const FIntPoint& Cell : OverlappedCells)
 		{
 			GridManager->SetCellOccupied(Cell, true);
@@ -441,4 +524,177 @@ void ACityPlayerController::PlaceBuildingAtCell(const FIntPoint& Cell)
 	}
 
 	GridManager->SetCellOccupied(Cell, true);
+}
+
+// ============================================================ Windward simulation hooks
+
+AWindwardSimulation* ACityPlayerController::GetSimulation() const
+{
+	return Simulation.Get();
+}
+
+bool ACityPlayerController::IsAreaMode() const
+{
+	return CurrentMode == EPlacementMode::PowerLine || CurrentMode == EPlacementMode::ZoneHomes
+		|| CurrentMode == EPlacementMode::ZoneIndustry || CurrentMode == EPlacementMode::Bulldoze;
+}
+
+void ACityPlayerController::SelectBuildingData(UWindwardBuildingData* Data)
+{
+	SelectedBuilding = Data;
+	SelectBuildingMode();
+}
+
+void ACityPlayerController::SelectPowerLineMode()
+{
+	CancelRoadDrag();
+	CurrentMode = EPlacementMode::PowerLine;
+	ShowMessage(TEXT("Power line: click a start cell, then an end cell."), FColor::White);
+}
+
+void ACityPlayerController::SelectHomesZoneMode()
+{
+	CancelRoadDrag();
+	CurrentMode = EPlacementMode::ZoneHomes;
+	ShowMessage(TEXT("Homes zone: click two corners. Only cells within 3 of a road take the zone."), FColor::White);
+}
+
+void ACityPlayerController::SelectIndustryZoneMode()
+{
+	CancelRoadDrag();
+	CurrentMode = EPlacementMode::ZoneIndustry;
+	ShowMessage(TEXT("Industry zone: click two corners. Only cells within 3 of a road take the zone."), FColor::White);
+}
+
+void ACityPlayerController::SelectBulldozeMode()
+{
+	CancelRoadDrag();
+	CurrentMode = EPlacementMode::Bulldoze;
+	ShowMessage(TEXT("Bulldoze: click two corners. Removes buildings, power lines and zones."), FColor::White);
+}
+
+void ACityPlayerController::NextBuilding()
+{
+	if (BuildMenu.Num() == 0)
+	{
+		return;
+	}
+	const int32 Current = BuildMenu.IndexOfByKey(SelectedBuilding);
+	SelectBuildingData(BuildMenu[(Current + 1) % BuildMenu.Num()]);
+}
+
+void ACityPlayerController::PreviousBuilding()
+{
+	if (BuildMenu.Num() == 0)
+	{
+		return;
+	}
+	const int32 Current = BuildMenu.IndexOfByKey(SelectedBuilding);
+	SelectBuildingData(BuildMenu[(Current <= 0 ? BuildMenu.Num() : Current) - 1]);
+}
+
+void ACityPlayerController::ToggleRotate()
+{
+	bRotateBuilding = !bRotateBuilding;
+}
+
+void ACityPlayerController::TogglePause()
+{
+	if (Simulation)
+	{
+		Simulation->SetPaused(!Simulation->IsPaused());
+	}
+}
+
+void ACityPlayerController::CycleSpeed()
+{
+	if (Simulation)
+	{
+		const float S = Simulation->GetSpeed();
+		Simulation->SetSpeed(S >= 8.0f ? 1.0f : S * 2.0f);
+		Simulation->SetPaused(false);
+	}
+}
+
+void ACityPlayerController::HandleAreaClick(const FIntPoint& ClickedCell)
+{
+	if (!Simulation || !GridManager)
+	{
+		ShowMessage(TEXT("Place a WindwardSimulation actor in the level to use this tool."));
+		return;
+	}
+	if (!bIsDraggingArea)
+	{
+		if (!GridManager->IsCellInBounds(ClickedCell))
+		{
+			return;
+		}
+		AreaStartCell = ClickedCell;
+		bIsDraggingArea = true;
+		return;
+	}
+
+	bIsDraggingArea = false;
+	const FIntPoint EndCell = GridManager->ClampCellToBounds(ClickedCell);
+
+	if (CurrentMode == EPlacementMode::PowerLine)
+	{
+		const TArray<FIntPoint> Cells = GridManager->GetCellsOverlappedBySegment(
+			GridManager->GridToWorld(AreaStartCell), GridManager->GridToWorld(EndCell), GridManager->TileSize * 0.5f);
+		const int32 Built = Simulation->AddPowerLineCells(Cells, true);
+		if (Built == 0)
+		{
+			ShowMessage(TEXT("No power line built. Cells may be taken, or money ran out."));
+		}
+		return;
+	}
+
+	TArray<FIntPoint> Rect;
+	for (int32 Y = FMath::Min(AreaStartCell.Y, EndCell.Y); Y <= FMath::Max(AreaStartCell.Y, EndCell.Y); ++Y)
+	{
+		for (int32 X = FMath::Min(AreaStartCell.X, EndCell.X); X <= FMath::Max(AreaStartCell.X, EndCell.X); ++X)
+		{
+			Rect.Add(FIntPoint(X, Y));
+		}
+	}
+
+	if (CurrentMode == EPlacementMode::ZoneHomes || CurrentMode == EPlacementMode::ZoneIndustry)
+	{
+		const int32 Painted = Simulation->PaintZone(Rect, CurrentMode == EPlacementMode::ZoneHomes ? EWindwardZone::Homes : EWindwardZone::Industry);
+		if (Painted == 0)
+		{
+			ShowMessage(TEXT("No cells zoned. Zones only stick within 3 cells of a road, on empty ground."));
+		}
+		return;
+	}
+
+	// Bulldoze. Roads are left alone because their meshes belong to the road tool.
+	TSet<int32> Removed;
+	for (const FIntPoint& Cell : Rect)
+	{
+		FWindwardBuilding B;
+		if (Simulation->GetBuildingAt(Cell, B))
+		{
+			if (!Removed.Contains(B.Id))
+			{
+				Removed.Add(B.Id);
+				if (!Simulation->RemoveBuilding(B.Id))
+				{
+					ShowMessage(TEXT("Town buildings and the coal plant can't be bulldozed. Close coal from its actions instead."));
+				}
+			}
+		}
+		else if (!Simulation->HasRoad(Cell))
+		{
+			Simulation->ClearCell(Cell);
+		}
+	}
+}
+
+void ACityPlayerController::ShowMessage(const FString& Text, const FColor& Color) const
+{
+	if (GEngine)
+	{
+		GEngine->AddOnScreenDebugMessage(0x5757B000ull, 3.0f, Color, Text);
+	}
 }

@@ -1,0 +1,616 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "WindwardBuildingData.h"
+#include "WindwardSimulation.generated.h"
+
+class AGridManager;
+
+UENUM(BlueprintType)
+enum class EWindwardZone : uint8
+{
+	None,
+	Homes,
+	Industry
+};
+
+UENUM(BlueprintType)
+enum class EWindwardWind : uint8
+{
+	Calm,
+	Medium,
+	Strong
+};
+
+UENUM(BlueprintType)
+enum class EWindwardMarketState : uint8
+{
+	Empty,
+	PartlyOpen,
+	Busy
+};
+
+/** One line of a home's "Why is Happiness X?" breakdown. */
+USTRUCT(BlueprintType)
+struct FWindwardHappinessFactor
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	FText Reason;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	int32 Amount = 0;
+};
+
+/** A placed building and its live state. */
+USTRUCT(BlueprintType)
+struct FWindwardBuilding
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	int32 Id = INDEX_NONE;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	TObjectPtr<UWindwardBuildingData> Data = nullptr;
+
+	/** Lowest-X, lowest-Y cell of the footprint. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	FIntPoint Origin = FIntPoint::ZeroValue;
+
+	/** Footprint after rotation. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	FIntPoint Size = FIntPoint(1, 1);
+
+	/** Homes only: false = run-down and empty. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	bool bLivedIn = true;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	bool bInsulated = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	bool bRooftopSolar = false;
+
+	/** Coal plant only: false = closed. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	bool bOpen = true;
+
+	/** Placed by the player (counts embodied CO2 and refunds on removal). */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	bool bPlayerBuilt = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	float BatteryChargeKWh = 0.0f;
+
+	/** Clean buildings: CO2 avoided so far by replacing coal power (tonnes). */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	float CO2SavedTonnes = 0.0f;
+
+	// ----- Updated by the simulation -----
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	int32 NetworkId = INDEX_NONE;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	bool bConnectedToPower = false;
+
+	/** True for the current hour if this building is in a blackout. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	bool bDark = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	int32 BlackoutHoursThisMonth = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	float Happiness = 50.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	TArray<FWindwardHappinessFactor> HappinessFactors;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	TWeakObjectPtr<AActor> Visual;
+
+	int32 DistanceToSource = MAX_int32;
+
+	bool Contains(const FIntPoint& Cell) const
+	{
+		return Cell.X >= Origin.X && Cell.Y >= Origin.Y && Cell.X < Origin.X + Size.X && Cell.Y < Origin.Y + Size.Y;
+	}
+};
+
+/** Everything the HUD needs, refreshed every in-game hour. */
+USTRUCT(BlueprintType)
+struct FWindwardMetrics
+{
+	GENERATED_BODY()
+
+	// Date
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Time") int32 Year = 2025;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Time") int32 Month = 1;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Time") int32 Hour = 8;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Time") int32 MonthsElapsed = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Time") EWindwardWind Wind = EWindwardWind::Medium;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Time") bool bDaylight = true;
+
+	// Goal 7: clean energy
+	/** Share of power used this month that came from sun, wind or batteries (0-100). */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Goal 7") float CleanPowerPercent = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Goal 7") int32 BlackoutMonthsInLastYear = 0;
+
+	// Goal 9: jobs
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Goal 9") float JobsPercent = 100.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Goal 9") int32 Workers = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Goal 9") int32 Employed = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Goal 9") int32 JobsAvailable = 0;
+
+	// Goal 11: liveable town
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Goal 11") float Happiness = 50.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Goal 11") int32 Population = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Goal 11") EWindwardMarketState Market = EWindwardMarketState::PartlyOpen;
+
+	// Goal 13: climate (carbon budget)
+	/** Total CO2 released since the start of 2025 (coal + embodied). */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Goal 13") float CO2UsedTonnes = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Goal 13") float CarbonBudgetTonnes = 0.0f;
+	/** Current rate, as tonnes a year, so players can see the trend. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Goal 13") float CO2RateTonnesPerYear = 0.0f;
+
+	// Money
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Money") int32 Money = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Money") int32 LastMonthNet = 0;
+
+	// Power right now (this hour)
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Power") float DemandKW = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Power") float SunAndWindKW = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Power") float FromBatteriesKW = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Power") float FromCoalKW = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Power") float ShortfallKW = 0.0f;
+	/** Spare clean power nothing could use or store this hour. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Power") float WastedKW = 0.0f;
+	/** 0-1, or -1 when no batteries are built. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Power") float BatteryFill = -1.0f;
+};
+
+/** A building the level designer places in the starting town. */
+USTRUCT(BlueprintType)
+struct FWindwardStartingBuilding
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward")
+	TObjectPtr<UWindwardBuildingData> Data = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward")
+	FIntPoint Origin = FIntPoint::ZeroValue;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward")
+	bool bRotated = false;
+
+	/** Homes only: untick for a run-down, empty house. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward")
+	bool bLivedIn = true;
+};
+
+/** A straight road the level designer places in the starting town. */
+USTRUCT(BlueprintType)
+struct FWindwardRoadSegment
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward")
+	FIntPoint Start = FIntPoint::ZeroValue;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward")
+	FIntPoint End = FIntPoint::ZeroValue;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward")
+	bool bWithPowerLine = true;
+};
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FWindwardMetricsEvent, const FWindwardMetrics&, Metrics);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FWindwardMessageEvent, const FText&, Speaker, const FText&, Message);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FWindwardGameEndEvent, bool, bWon, const FText&, Reason);
+
+/**
+ * The Windward town simulation: time, power, pollution, happiness, jobs, money, zones and the four goals.
+ * Place ONE in the level next to the GridManager. Rules follow "Windward - Core Design" (Phase 1 + 2a).
+ * All tuning numbers are editable on the actor under "Windward|Tuning".
+ */
+UCLASS(Blueprintable)
+class BUILDER_API AWindwardSimulation : public AActor
+{
+	GENERATED_BODY()
+
+public:
+	AWindwardSimulation();
+
+	// ================= Level setup (level design) =================
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Starting Town")
+	TArray<FWindwardRoadSegment> StartingRoads;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Starting Town")
+	TArray<FWindwardStartingBuilding> StartingBuildings;
+
+	/** What grows in zones. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Zone Growth")
+	TObjectPtr<UWindwardBuildingData> GrowHouse;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Zone Growth")
+	TObjectPtr<UWindwardBuildingData> GrowFlatBlock;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Zone Growth")
+	TObjectPtr<UWindwardBuildingData> GrowWorkshop;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Zone Growth")
+	TObjectPtr<UWindwardBuildingData> GrowFactory;
+
+	// ================= Tuning =================
+	/** Real seconds per in-game hour at 1x speed (design doc: a day lasts 5 seconds). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Time", meta = (ClampMin = "0.01"))
+	float SecondsPerGameHour = 5.0f / 24.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Time", meta = (ClampMin = "1"))
+	int32 DaysPerMonth = 30;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Time")
+	int32 StartYear = 2025;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Time")
+	int32 EndYear = 2030;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Time")
+	int32 StartHour = 8;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Energy")
+	int32 SunriseHour = 6;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Energy")
+	int32 SunsetHour = 18;
+
+	/** Share of max output solar makes in daylight. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Energy")
+	float SolarDaylightFactor = 0.35f;
+
+	/** Share of max output wind makes on Calm, Medium and Strong days. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Energy")
+	FVector WindFactors = FVector(0.1f, 0.3f, 0.6f);
+
+	/** Chance of a calm day. Doc says 0.3; the browser playtest found 0.2 fairer. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Energy", meta = (ClampMin = "0", ClampMax = "1"))
+	float CalmDayChance = 0.2f;
+
+	/** Chance of a strong-wind day. The rest are medium. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Energy", meta = (ClampMin = "0", ClampMax = "1"))
+	float StrongDayChance = 0.4f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Energy")
+	float RooftopSolarKW = 5.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Energy")
+	float InsulatedPowerMultiplier = 0.7f;
+
+	/** Phase 1 shortcut: roads carry power, so a separate power line is optional. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Energy")
+	bool bRoadsCarryPower = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money")
+	int32 StartingMoney = 2000;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money")
+	int32 TaxPerEmployedWorker = 2;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money")
+	int32 MarketIncomePerHomeInRing = 1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money")
+	float CoalFuelCostPerMWh = 0.6f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money")
+	float FuelPriceRisePerYear = 0.1f;
+
+	/** Monthly upkeep = build cost / this. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money", meta = (ClampMin = "1"))
+	float UpkeepDivisor = 50.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money")
+	int32 RoadCostPerCell = 5;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money")
+	int32 PowerLineCostPerCell = 2;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money")
+	int32 RepairCost = 20;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money")
+	int32 InsulateCost = 30;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money")
+	int32 RooftopSolarCost = 50;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money")
+	int32 ReopenCoalCost = 300;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Happiness")
+	int32 BaseHappiness = 50;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Happiness")
+	int32 InsulatedBonus = 10;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Happiness")
+	int32 BlackoutPenalty = 15;
+
+	/** Happiness lost per point of pollution on the home's cell. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Happiness")
+	float PollutionHappinessFactor = 0.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Happiness")
+	float MaxPollutionCleaningPerCell = 30.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Happiness")
+	float MarketPartlyOpenAt = 40.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Happiness")
+	float MarketBusyAt = 60.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Zones", meta = (ClampMin = "1"))
+	int32 ZoneDepth = 3;
+
+	/** New buildings a month = this x Happiness / 50. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Zones")
+	float GrowthPerMonthAtHappiness50 = 2.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Zones")
+	float FlatBlocksFromHappiness = 60.0f;
+
+	/** Industry grows while Jobs is below this %; homes grow while it is at or above it. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Zones")
+	float IndustryGrowsBelowJobsPercent = 90.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Goals")
+	float CleanPowerTarget = 70.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Goals")
+	float JobsTarget = 85.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Goals")
+	float HappinessTarget = 60.0f;
+
+	/** Budget = 2025 yearly CO2 x number of years x this. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Goals")
+	float CarbonBudgetFraction = 0.75f;
+
+	/** Set above zero to use a fixed budget instead of the formula. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Goals")
+	float CarbonBudgetOverrideTonnes = 0.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Goals")
+	float LoseBelowHappiness = 20.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Goals")
+	int32 LoseAfterMonthsInDebt = 12;
+
+	/** Prints date, goals, power and money in the top-left until the real HUD exists. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Debug")
+	bool bShowDebugOnScreen = true;
+
+	/** Draws power lines, zones and pollution with debug lines (placeholder for overlays). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Debug")
+	bool bDrawDebugLayers = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Debug")
+	int32 RandomSeed = 424242;
+
+	// ================= Events for UI (bind in UMG / Blueprint) =================
+	UPROPERTY(BlueprintAssignable, Category = "Windward|Events")
+	FWindwardMetricsEvent OnHourPassed;
+
+	UPROPERTY(BlueprintAssignable, Category = "Windward|Events")
+	FWindwardMetricsEvent OnMonthPassed;
+
+	/** Citizen lines and Field Notes. Speaker is e.g. "Pensioner" or "Field note". */
+	UPROPERTY(BlueprintAssignable, Category = "Windward|Events")
+	FWindwardMessageEvent OnMessage;
+
+	UPROPERTY(BlueprintAssignable, Category = "Windward|Events")
+	FWindwardGameEndEvent OnGameEnded;
+
+	// ================= Time =================
+	UFUNCTION(BlueprintCallable, Category = "Windward|Time")
+	void SetPaused(bool bInPaused) { bPaused = bInPaused; }
+
+	UFUNCTION(BlueprintPure, Category = "Windward|Time")
+	bool IsPaused() const { return bPaused; }
+
+	/** 1, 2, 4 or 8. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Time")
+	void SetSpeed(float InSpeed) { Speed = FMath::Max(0.0f, InSpeed); }
+
+	UFUNCTION(BlueprintPure, Category = "Windward|Time")
+	float GetSpeed() const { return Speed; }
+
+	/** Runs the simulation forward instantly (testing and balancing). */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Time")
+	void AdvanceHours(int32 Hours);
+
+	// ================= Building =================
+	/** Returns true if it fits. OutReason is the one-line message for the placement preview. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
+	bool CanPlaceBuilding(UWindwardBuildingData* Data, FIntPoint Origin, bool bRotated, FText& OutReason, bool bIgnoreCost = false) const;
+
+	/** Places, charges and spawns the building. Returns its Id, or -1 if it can't go there. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
+	int32 PlaceBuilding(UWindwardBuildingData* Data, FIntPoint Origin, bool bRotated, bool bPlayerBuilt = true, bool bLivedIn = true);
+
+	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
+	bool RemoveBuilding(int32 BuildingId);
+
+	/** Returns how many cells were built (stops when money runs out). */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
+	int32 AddRoadCells(const TArray<FIntPoint>& Cells, bool bChargeCost = true, bool bWithPowerLine = false);
+
+	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
+	int32 AddPowerLineCells(const TArray<FIntPoint>& Cells, bool bChargeCost = true);
+
+	/** Removes a road or power line on this cell, or clears its zone. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
+	void ClearCell(FIntPoint Cell);
+
+	/** Paints the zone on every cell that can take it. Returns how many cells were zoned. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
+	int32 PaintZone(const TArray<FIntPoint>& Cells, EWindwardZone Zone);
+
+	// ================= Building actions (Inspect card buttons) =================
+	UFUNCTION(BlueprintCallable, Category = "Windward|Actions")
+	bool RepairHome(int32 BuildingId);
+
+	UFUNCTION(BlueprintCallable, Category = "Windward|Actions")
+	bool InsulateHome(int32 BuildingId);
+
+	UFUNCTION(BlueprintCallable, Category = "Windward|Actions")
+	bool AddRooftopSolar(int32 BuildingId);
+
+	UFUNCTION(BlueprintCallable, Category = "Windward|Actions")
+	bool SetCoalPlantOpen(int32 BuildingId, bool bInOpen);
+
+	// ================= Queries (HUD, hover cards, overlays) =================
+	UFUNCTION(BlueprintPure, Category = "Windward|Query")
+	FWindwardMetrics GetMetrics() const { return Metrics; }
+
+	UFUNCTION(BlueprintPure, Category = "Windward|Query")
+	bool GetBuildingAt(FIntPoint Cell, FWindwardBuilding& OutBuilding) const;
+
+	UFUNCTION(BlueprintPure, Category = "Windward|Query")
+	bool GetBuildingById(int32 BuildingId, FWindwardBuilding& OutBuilding) const;
+
+	UFUNCTION(BlueprintPure, Category = "Windward|Query")
+	TArray<FWindwardBuilding> GetAllBuildings() const { return Buildings; }
+
+	/** 0-100. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Query")
+	float GetPollutionAt(FIntPoint Cell) const;
+
+	/** Happiness penalty from the loudest noise ring on this cell. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Query")
+	int32 GetNoiseAt(FIntPoint Cell) const;
+
+	UFUNCTION(BlueprintPure, Category = "Windward|Query")
+	EWindwardZone GetZoneAt(FIntPoint Cell) const;
+
+	UFUNCTION(BlueprintPure, Category = "Windward|Query")
+	bool HasRoad(FIntPoint Cell) const;
+
+	UFUNCTION(BlueprintPure, Category = "Windward|Query")
+	bool HasPowerLine(FIntPoint Cell) const;
+
+	/** True if this cell is part of a network that has a power source. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Query")
+	bool IsCellPowered(FIntPoint Cell) const;
+
+	/** Current output of a power building (kW). */
+	UFUNCTION(BlueprintPure, Category = "Windward|Query")
+	float GetOutputNowKW(int32 BuildingId) const;
+
+	/** Days until a clean building has paid back its embodied CO2 (0 = paid back, -1 = never at current output). */
+	UFUNCTION(BlueprintPure, Category = "Windward|Query")
+	float GetCarbonPaybackDays(int32 BuildingId) const;
+
+	/** 0-3 stars per goal, from the design doc scorecard rules. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Query")
+	void GetGoalStars(int32& Goal7, int32& Goal9, int32& Goal11, int32& Goal13) const;
+
+protected:
+	virtual void BeginPlay() override;
+	virtual void Tick(float DeltaTime) override;
+
+private:
+	// ----- Setup -----
+	void InitGrid();
+	void BuildStartingTown();
+	void SpawnVisual(FWindwardBuilding& B);
+
+	// ----- Simulation steps -----
+	void StepHour();
+	void StepMonth();
+	void RebuildNetworks();
+	void RecalculateEnvironment();
+	void GrowZones();
+	bool GrowOne(EWindwardZone Zone);
+	void RefreshMetrics();
+	void CheckGameEnd();
+	void Say(const TCHAR* Speaker, const TCHAR* Text, FName OnceFlag);
+
+	// ----- Helpers -----
+	bool InBounds(const FIntPoint& C) const { return C.X >= 0 && C.Y >= 0 && C.X < Width && C.Y < Height; }
+	int32 Idx(const FIntPoint& C) const { return C.Y * Width + C.X; }
+	FWindwardBuilding* FindBuilding(int32 Id);
+	const FWindwardBuilding* FindBuilding(int32 Id) const;
+	bool IsSource(const FWindwardBuilding& B) const;
+	float PowerUse(const FWindwardBuilding& B) const;
+	bool IsConductor(int32 CellIndex) const;
+	bool TouchesRoad(const FIntPoint& Origin, const FIntPoint& Size) const;
+	bool TouchesPoweredCell(const FIntPoint& Origin, const FIntPoint& Size) const;
+	bool IsNearRoad(const FIntPoint& C) const;
+	bool LotIsFree(const FIntPoint& Origin, const FIntPoint& Size, EWindwardZone Zone) const;
+	bool IsDaylight(int32 Hour) const { return Hour >= SunriseHour && Hour < SunsetHour; }
+	float WindFactor() const;
+	int32 HoursPerMonth() const { return DaysPerMonth * 24; }
+	static float RingDistance(const FWindwardBuilding& B, const FIntPoint& C);
+	template <typename Fn> void ForEachInRing(const FWindwardBuilding& B, int32 Radius, Fn&& Callback) const;
+	float NextRandom();
+	bool TrySpend(int32 Amount);
+	float OutputNow(const FWindwardBuilding& B, float SunFactor, float WindF) const;
+	void SpawnRoadVisual(const FIntPoint& Cell);
+	void UpdateVisual(const FWindwardBuilding& B);
+	void DrawDebugLayers() const;
+	void ShowDebugText() const;
+
+	UPROPERTY()
+	TObjectPtr<AGridManager> GridManager;
+
+	UPROPERTY()
+	TArray<FWindwardBuilding> Buildings;
+
+	int32 Width = 0;
+	int32 Height = 0;
+	int32 NextBuildingId = 1;
+
+	TArray<int32> CellBuilding;
+	TArray<uint8> RoadLayer;
+	TArray<uint8> LineLayer;
+	TArray<uint8> ZoneLayer;
+	TArray<int32> NetworkOf;
+	TArray<bool> NetworkHasSource;
+	TArray<float> PollutionLayer;
+	TArray<int32> NoiseLayer;
+	TArray<uint8> ParkRing;
+	TArray<uint8> MarketRing;
+
+	FWindwardMetrics Metrics;
+	bool bPaused = false;
+	float Speed = 1.0f;
+	float HourAccumulator = 0.0f;
+	int64 TotalHours = 0;
+	bool bNetworkDirty = true;
+	bool bEnvironmentDirty = true;
+	bool bGameOver = false;
+	int32 MonthsInDebt = 0;
+	uint32 Seed = 1;
+	TArray<bool> BlackoutMonths;
+	TSet<FName> SaidFlags;
+
+	// Month-to-date accumulators (kWh, tonnes)
+	float MonthUsedKWh = 0.0f;
+	float MonthCleanKWh = 0.0f;
+	float MonthCoalKWh = 0.0f;
+	float MonthCoalCO2 = 0.0f;
+	int32 MonthBlackoutHours = 0;
+	float BaselineCO2PerYear = 0.0f;
+	float CO2Committed = 0.0f;
+	float LastMonthCleanPercent = 0.0f;
+	float LastMonthCO2Rate = 0.0f;
+	float CoalReferenceCO2PerMWh = 1.0f;
+	int32 HomesInMarketRing = 0;
+	EWindwardWind TodayWind = EWindwardWind::Medium;
+};
