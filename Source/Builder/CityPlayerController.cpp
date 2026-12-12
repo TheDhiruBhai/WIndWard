@@ -12,6 +12,7 @@
 #include "Materials/MaterialInterface.h"
 #include "UObject/ConstructorHelpers.h"
 #include "Engine/Engine.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "WindwardBuildingData.h"
 #include "WindwardSimulation.h"
 
@@ -262,6 +263,8 @@ void ACityPlayerController::Tick(float DeltaTime)
 			UpdateRoadPreview(LastGroundHitLocation);
 		}
 	}
+
+	UpdatePlumePreview();
 }
 
 void ACityPlayerController::UpdateBuildingPreview(const FVector& GroundLocation)
@@ -697,4 +700,175 @@ void ACityPlayerController::ShowMessage(const FString& Text, const FColor& Color
 	{
 		GEngine->AddOnScreenDebugMessage(0x5757B000ull, 3.0f, Color, Text);
 	}
+}
+
+// ============================================================ Plume preview
+
+void ACityPlayerController::UpdatePlumePreview()
+{
+	if (!bShowPlumePreview || !Simulation || !GridManager || !bHasValidCursorHit)
+	{
+		ClearPlumePreview();
+		return;
+	}
+
+	// What to preview: the building being placed (if it pollutes), else a polluting building under the cursor.
+	TArray<FIntPoint> Cells;
+	TArray<float> Values;
+	FString Key;
+	if (CurrentMode == EPlacementMode::Building && SelectedBuilding && SelectedBuilding->Pollution > 0.0f)
+	{
+		Simulation->PreviewPlume(SelectedBuilding, HoveredCell, bRotateBuilding, Cells, Values);
+		Key = FString::Printf(TEXT("P_%s_%d_%d_%d"), *SelectedBuilding->GetName(), HoveredCell.X, HoveredCell.Y, bRotateBuilding ? 1 : 0);
+	}
+	else
+	{
+		FWindwardBuilding Hovered;
+		if (Simulation->GetBuildingAt(HoveredCell, Hovered) && Hovered.Data && Hovered.Data->Pollution > 0.0f)
+		{
+			Simulation->PreviewPlumeOfBuilding(Hovered.Id, Cells, Values);
+			Key = FString::Printf(TEXT("B_%d_%d"), Hovered.Id, Hovered.bOpen ? 1 : 0);
+		}
+	}
+	if (Cells.Num() == 0)
+	{
+		ClearPlumePreview();
+		return;
+	}
+
+	// The plume only changes when the target or the month's wind changes.
+	const FWindwardMetrics M = Simulation->GetMetrics();
+	Key += FString::Printf(TEXT("_%d"), M.MonthsElapsed);
+	if (Key == LastPlumeKey)
+	{
+		return;
+	}
+	LastPlumeKey = Key;
+
+	if (!PlumePreviewActor)
+	{
+		EnsureAssetsLoaded();
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		PlumePreviewActor = GetWorld()->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, Params);
+		if (!PlumePreviewActor)
+		{
+			return;
+		}
+		PlumeISM = NewObject<UInstancedStaticMeshComponent>(PlumePreviewActor, TEXT("PlumePreview"));
+		PlumeISM->SetMobility(EComponentMobility::Movable);
+		PlumeISM->SetStaticMesh(RoadMesh);
+		PlumeISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		PlumeISM->SetCastShadow(false);
+		PlumePreviewActor->SetRootComponent(PlumeISM);
+		PlumeISM->RegisterComponent();
+		PlumePreviewActor->AddInstanceComponent(PlumeISM);
+		if (GhostBuildingMaterial)
+		{
+			if (UMaterialInstanceDynamic* MID = PlumeISM->CreateAndSetMaterialInstanceDynamicFromMaterial(0, GhostBuildingMaterial))
+			{
+				MID->SetVectorParameterValue(TEXT("Color"), PlumePreviewColor);
+			}
+		}
+	}
+
+	// One flat square per cell, bigger where more smoke lands.
+	PlumeISM->ClearInstances();
+	const float Tile = GridManager->TileSize;
+	for (int32 i = 0; i < Cells.Num(); ++i)
+	{
+		if (Values[i] < 2.0f)
+		{
+			continue;
+		}
+		const float Scale = FMath::Clamp(Values[i] / PlumeFullSizeAt, 0.25f, 0.95f);
+		const FVector Loc = GridManager->GridToWorld(Cells[i]) + FVector(0.0f, 0.0f, RoadElevationOffset + 4.0f);
+		PlumeISM->AddInstance(FTransform(FRotator::ZeroRotator, Loc, FVector(Tile * Scale / 100.0f, Tile * Scale / 100.0f, 1.0f)), true);
+	}
+	PlumePreviewActor->SetActorHiddenInGame(false);
+}
+
+void ACityPlayerController::ClearPlumePreview()
+{
+	if (!LastPlumeKey.IsEmpty() && PlumeISM)
+	{
+		PlumeISM->ClearInstances();
+	}
+	LastPlumeKey.Empty();
+}
+
+// ============================================================ Console test helpers
+
+void ACityPlayerController::WindwardTestTown()
+{
+	if (!Simulation)
+	{
+		Simulation = Cast<AWindwardSimulation>(UGameplayStatics::GetActorOfClass(GetWorld(), AWindwardSimulation::StaticClass()));
+	}
+	if (!Simulation)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("WindwardTestTown: no WindwardSimulation in the level."));
+		return;
+	}
+
+	// A road north from the town's x = 13 street, with a power line, and zones on both sides.
+	TArray<FIntPoint> Road, HomesArea, IndustryArea;
+	for (int32 Y = 4; Y <= 9; ++Y)
+	{
+		Road.Add(FIntPoint(13, Y));
+		for (int32 X = 10; X <= 12; ++X) { HomesArea.Add(FIntPoint(X, Y)); }
+		for (int32 X = 14; X <= 16; ++X) { IndustryArea.Add(FIntPoint(X, Y)); }
+	}
+	const int32 Roads = Simulation->AddRoadCells(Road, true, true);
+	const int32 Homes = Simulation->PaintZone(HomesArea, EWindwardZone::Homes);
+	const int32 Industry = Simulation->PaintZone(IndustryArea, EWindwardZone::Industry);
+
+	// The biggest wind turbine in the build menu, on the first spot that fits along the new road.
+	UWindwardBuildingData* Wind = nullptr;
+	for (UWindwardBuildingData* D : BuildMenu)
+	{
+		if (D && D->Role == EWindwardRole::Wind && (!Wind || D->MaxOutputKW > Wind->MaxOutputKW))
+		{
+			Wind = D;
+		}
+	}
+	int32 WindId = INDEX_NONE;
+	for (int32 Y = 2; Y <= 12 && Wind && WindId == INDEX_NONE; ++Y)
+	{
+		for (int32 X = 17; X <= 24 && WindId == INDEX_NONE; ++X)
+		{
+			WindId = Simulation->PlaceBuilding(Wind, FIntPoint(X, Y), false, true, true);
+		}
+	}
+	UE_LOG(LogTemp, Display, TEXT("WindwardTestTown: %d road cells, %d homes cells, %d industry cells zoned, wind turbine %s"),
+		Roads, Homes, Industry, WindId != INDEX_NONE ? TEXT("placed") : TEXT("not placed"));
+}
+
+void ACityPlayerController::WindwardTerrainSample(int32 OriginX, int32 OriginY)
+{
+	if (!Simulation)
+	{
+		Simulation = Cast<AWindwardSimulation>(UGameplayStatics::GetActorOfClass(GetWorld(), AWindwardSimulation::StaticClass()));
+	}
+	if (!Simulation)
+	{
+		return;
+	}
+	// Temporarily switch noise terrain on so the sample shows what an infinite, generated map would look like.
+	const bool bWasOn = Simulation->bUseNoiseTerrain;
+	Simulation->bUseNoiseTerrain = true;
+	int32 Counts[3] = { 0, 0, 0 };
+	for (int32 Y = OriginY; Y < OriginY + 40; ++Y)
+	{
+		FString Row;
+		for (int32 X = OriginX; X < OriginX + 120; ++X)
+		{
+			const EWindwardTerrain T = Simulation->GetTerrainAt(FIntPoint(X, Y));
+			++Counts[static_cast<int32>(T)];
+			Row.AppendChar(T == EWindwardTerrain::Water ? TEXT('~') : T == EWindwardTerrain::Hill ? TEXT('^') : TEXT('.'));
+		}
+		UE_LOG(LogTemp, Display, TEXT("Terrain %5d | %s"), Y, *Row);
+	}
+	Simulation->bUseNoiseTerrain = bWasOn;
+	UE_LOG(LogTemp, Display, TEXT("Terrain sample: land %d, water %d, hills %d"), Counts[0], Counts[1], Counts[2]);
 }

@@ -215,6 +215,40 @@ struct FWindwardRoadSegment
 	bool bWithPowerLine = true;
 };
 
+UENUM(BlueprintType)
+enum class EWindwardTerrain : uint8
+{
+	Land,
+	Water,
+	Hill
+};
+
+/**
+ * A sparse per-cell layer: only cells that differ from the default are stored.
+ * Empty land costs no memory and no time, so the grid can grow without limit (infinite, noise-generated maps).
+ */
+template <typename T>
+struct TWindwardLayer
+{
+	T Default = T();
+	TMap<FIntPoint, T> Cells;
+
+	T Get(const FIntPoint& C) const
+	{
+		const T* V = Cells.Find(C);
+		return V ? *V : Default;
+	}
+	void Set(const FIntPoint& C, const T& V)
+	{
+		if (V == Default) { Cells.Remove(C); } else { Cells.Add(C, V); }
+	}
+	void Reset(const T& InDefault)
+	{
+		Default = InDefault;
+		Cells.Reset();
+	}
+};
+
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FWindwardMetricsEvent, const FWindwardMetrics&, Metrics);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FWindwardMessageEvent, const FText&, Speaker, const FText&, Message);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FWindwardGameEndEvent, bool, bWon, const FText&, Reason);
@@ -238,6 +272,34 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Starting Town")
 	TArray<FWindwardStartingBuilding> StartingBuildings;
+
+	// ================= World size and terrain =================
+	/**
+	 * Ignore the GridManager's bounds so the town can grow in every direction forever.
+	 * The simulation only stores and processes cells that hold something, so its cost grows with the town, not the map.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|World")
+	bool bUnboundedWorld = false;
+
+	/** Generate land, water and hills from noise (Minecraft-style), so any cell's terrain is known without storing it. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|World")
+	bool bUseNoiseTerrain = false;
+
+	/** Size of terrain features in cells (bigger = larger lakes and hills). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|World", meta = (ClampMin = "4"))
+	float NoiseFeatureSize = 40.0f;
+
+	/** Noise below this is water (-1 to 1). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|World")
+	float WaterBelow = -0.25f;
+
+	/** Noise above this is hills, too steep to build on (-1 to 1). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|World")
+	float HillsAbove = 0.45f;
+
+	/** Cells around the origin kept as flat land so the starting town always fits. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|World")
+	int32 GuaranteedLandRadius = 24;
 
 	/** What grows in zones. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Zone Growth")
@@ -552,6 +614,18 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Windward|Query")
 	void GetPlumeShape(float& DriftTowardDegrees, float& DownwindReach, float& UpwindReach, float& StrengthMultiplier) const;
 
+	/** Terrain of any cell, generated from noise on demand (always Land when noise terrain is off). */
+	UFUNCTION(BlueprintPure, Category = "Windward|Query")
+	EWindwardTerrain GetTerrainAt(FIntPoint Cell) const;
+
+	/** Where a building's smoke would land if placed here, using this month's wind. For the placement preview. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Query")
+	void PreviewPlume(UWindwardBuildingData* Data, FIntPoint Origin, bool bRotated, TArray<FIntPoint>& OutCells, TArray<float>& OutPollution) const;
+
+	/** Where an existing building's smoke lands this month. Empty if it doesn't pollute (or a coal plant is closed). */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Query")
+	void PreviewPlumeOfBuilding(int32 BuildingId, TArray<FIntPoint>& OutCells, TArray<float>& OutPollution) const;
+
 	/** 0-3 stars per goal, from the design doc scorecard rules. */
 	UFUNCTION(BlueprintPure, Category = "Windward|Query")
 	void GetGoalStars(int32& Goal7, int32& Goal9, int32& Goal11, int32& Goal13) const;
@@ -578,13 +652,17 @@ private:
 	void Say(const TCHAR* Speaker, const TCHAR* Text, FName OnceFlag);
 
 	// ----- Helpers -----
-	bool InBounds(const FIntPoint& C) const { return C.X >= 0 && C.Y >= 0 && C.X < Width && C.Y < Height; }
-	int32 Idx(const FIntPoint& C) const { return C.Y * Width + C.X; }
+	bool InBounds(const FIntPoint& C) const { return !bBounded || (C.X >= 0 && C.Y >= 0 && C.X < Width && C.Y < Height); }
+	bool IsBuildable(const FIntPoint& C) const { return InBounds(C) && GetTerrainAt(C) == EWindwardTerrain::Land; }
+	bool GridBlocked(const FIntPoint& C) const;
+	void SetGridOccupied(const FIntPoint& C, bool bOccupied);
+	void RebuildIdIndex();
+	template <typename Fn> void ForEachPlumeCell(const FIntPoint& Origin, const FIntPoint& Size, float Pollution, int32 Radius, Fn&& Callback) const;
 	FWindwardBuilding* FindBuilding(int32 Id);
 	const FWindwardBuilding* FindBuilding(int32 Id) const;
 	bool IsSource(const FWindwardBuilding& B) const;
 	float PowerUse(const FWindwardBuilding& B) const;
-	bool IsConductor(int32 CellIndex) const;
+	bool IsConductor(const FIntPoint& C) const;
 	bool TouchesRoad(const FIntPoint& Origin, const FIntPoint& Size) const;
 	bool TouchesPoweredCell(const FIntPoint& Origin, const FIntPoint& Size) const;
 	bool IsNearRoad(const FIntPoint& C) const;
@@ -610,18 +688,21 @@ private:
 
 	int32 Width = 0;
 	int32 Height = 0;
+	bool bBounded = true;
+	TMap<int32, int32> IdToIndex;
 	int32 NextBuildingId = 1;
 
-	TArray<int32> CellBuilding;
-	TArray<uint8> RoadLayer;
-	TArray<uint8> LineLayer;
-	TArray<uint8> ZoneLayer;
-	TArray<int32> NetworkOf;
+	// Sparse cell layers: only cells that hold something are stored.
+	TWindwardLayer<int32> CellBuilding;
+	TWindwardLayer<uint8> RoadLayer;
+	TWindwardLayer<uint8> LineLayer;
+	TWindwardLayer<uint8> ZoneLayer;
+	TWindwardLayer<int32> NetworkOf;
 	TArray<bool> NetworkHasSource;
-	TArray<float> PollutionLayer;
-	TArray<int32> NoiseLayer;
-	TArray<uint8> ParkRing;
-	TArray<uint8> MarketRing;
+	TWindwardLayer<float> PollutionLayer;
+	TWindwardLayer<int32> NoiseLayer;
+	TWindwardLayer<uint8> ParkRing;
+	TWindwardLayer<uint8> MarketRing;
 
 	FWindwardMetrics Metrics;
 	bool bPaused = false;

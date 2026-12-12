@@ -36,15 +36,59 @@ AWindwardSimulation::AWindwardSimulation()
 template <typename Fn>
 void AWindwardSimulation::ForEachInRing(const FWindwardBuilding& B, int32 Radius, Fn&& Callback) const
 {
-	for (int32 Y = FMath::Max(0, B.Origin.Y - Radius); Y < FMath::Min(Height, B.Origin.Y + B.Size.Y + Radius); ++Y)
+	for (int32 Y = B.Origin.Y - Radius; Y < B.Origin.Y + B.Size.Y + Radius; ++Y)
 	{
-		for (int32 X = FMath::Max(0, B.Origin.X - Radius); X < FMath::Min(Width, B.Origin.X + B.Size.X + Radius); ++X)
+		for (int32 X = B.Origin.X - Radius; X < B.Origin.X + B.Size.X + Radius; ++X)
 		{
 			const FIntPoint C(X, Y);
 			const float D = RingDistance(B, C);
-			if (D <= Radius)
+			if (D <= Radius && InBounds(C))
 			{
-				Callback(Idx(C), D);
+				Callback(C, D);
+			}
+		}
+	}
+}
+
+/** Visits every cell a smoke source reaches this month, with the pollution it adds there (wind-stretched plume). */
+template <typename Fn>
+void AWindwardSimulation::ForEachPlumeCell(const FIntPoint& Origin, const FIntPoint& Size, float Pollution, int32 Radius, Fn&& Callback) const
+{
+	float Down, Up, Strength;
+	PlumeMultipliers(Down, Up, Strength);
+	const float R = static_cast<float>(Radius);
+	const int32 Reach = FMath::CeilToInt(R * FMath::Max(Down, 1.0f));
+	const FVector2D Perp(-PlumeDir.Y, PlumeDir.X);
+	const int32 X1 = Origin.X + Size.X - 1;
+	const int32 Y1 = Origin.Y + Size.Y - 1;
+	for (int32 Y = Origin.Y - Reach; Y <= Y1 + Reach; ++Y)
+	{
+		for (int32 X = Origin.X - Reach; X <= X1 + Reach; ++X)
+		{
+			const FIntPoint C(X, Y);
+			if (!InBounds(C))
+			{
+				continue;
+			}
+			// Offset from the nearest point of the footprint.
+			const int32 OffX = X < Origin.X ? X - Origin.X : X > X1 ? X - X1 : 0;
+			const int32 OffY = Y < Origin.Y ? Y - Origin.Y : Y > Y1 ? Y - Y1 : 0;
+			const FVector2D V(static_cast<double>(OffX), static_cast<double>(OffY));
+			if (R <= 0.0f)
+			{
+				if (V.IsNearlyZero())
+				{
+					Callback(C, Pollution * Strength);
+				}
+				continue;
+			}
+			const float Along = FVector2D::DotProduct(V, PlumeDir);
+			const float Across = FVector2D::DotProduct(V, Perp);
+			const float AlongReach = R * (Along >= 0.0f ? Down : Up);
+			const float Dist = R * FMath::Sqrt(FMath::Square(Along / FMath::Max(AlongReach, 0.01f)) + FMath::Square(Across / R));
+			if (Dist <= R)
+			{
+				Callback(C, Pollution * Strength * (1.0f - Dist / (R + 1.0f)));
 			}
 		}
 	}
@@ -103,17 +147,18 @@ void AWindwardSimulation::InitGrid()
 	GridManager = Cast<AGridManager>(UGameplayStatics::GetActorOfClass(GetWorld(), AGridManager::StaticClass()));
 	Width = GridManager ? GridManager->GridSizeX : 48;
 	Height = GridManager ? GridManager->GridSizeY : 32;
-	const int32 N = Width * Height;
+	bBounded = !bUnboundedWorld;
 
-	CellBuilding.Init(INDEX_NONE, N);
-	RoadLayer.Init(0, N);
-	LineLayer.Init(0, N);
-	ZoneLayer.Init(0, N);
-	NetworkOf.Init(INDEX_NONE, N);
-	PollutionLayer.Init(0.0f, N);
-	NoiseLayer.Init(0, N);
-	ParkRing.Init(0, N);
-	MarketRing.Init(0, N);
+	CellBuilding.Reset(INDEX_NONE);
+	RoadLayer.Reset(0);
+	LineLayer.Reset(0);
+	ZoneLayer.Reset(0);
+	NetworkOf.Reset(INDEX_NONE);
+	PollutionLayer.Reset(0.0f);
+	NoiseLayer.Reset(0);
+	ParkRing.Reset(0);
+	MarketRing.Reset(0);
+	IdToIndex.Reset();
 
 	if (!GridManager)
 	{
@@ -139,7 +184,7 @@ void AWindwardSimulation::BuildStartingTown()
 		}
 		for (const FIntPoint& C : Cells)
 		{
-			if (InBounds(C) && !RoadLayer[Idx(C)])
+			if (InBounds(C) && !RoadLayer.Get(C))
 			{
 				SpawnRoadVisual(C);
 			}
@@ -223,6 +268,12 @@ bool AWindwardSimulation::CanPlaceBuilding(UWindwardBuildingData* Data, FIntPoin
 				OutReason = LOCTEXT("OffMap", "Off the map.");
 				return false;
 			}
+			const EWindwardTerrain Ground = GetTerrainAt(FIntPoint(X, Y));
+			if (Ground != EWindwardTerrain::Land)
+			{
+				OutReason = Ground == EWindwardTerrain::Water ? LOCTEXT("Water", "Needs land, not water.") : LOCTEXT("Hill", "Too steep to build on.");
+				return false;
+			}
 		}
 	}
 	for (int32 Y = Origin.Y; Y < Origin.Y + Size.Y; ++Y)
@@ -230,9 +281,9 @@ bool AWindwardSimulation::CanPlaceBuilding(UWindwardBuildingData* Data, FIntPoin
 		for (int32 X = Origin.X; X < Origin.X + Size.X; ++X)
 		{
 			const FIntPoint C(X, Y);
-			const int32 I = Idx(C);
-			const bool bGridBlocked = GridManager && !GridManager->IsCellValidAndFree(C);
-			if (CellBuilding[I] != INDEX_NONE || RoadLayer[I] || LineLayer[I] || bGridBlocked)
+			const FIntPoint I = C;
+			const bool bGridBlocked = GridBlocked(C);
+			if (CellBuilding.Get(I) != INDEX_NONE || RoadLayer.Get(I) || LineLayer.Get(I) || bGridBlocked)
 			{
 				OutReason = LOCTEXT("Taken", "Space is taken.");
 				return false;
@@ -281,17 +332,14 @@ int32 AWindwardSimulation::PlaceBuilding(UWindwardBuildingData* Data, FIntPoint 
 		for (int32 X = Origin.X; X < Origin.X + B.Size.X; ++X)
 		{
 			const FIntPoint C(X, Y);
-			CellBuilding[Idx(C)] = B.Id;
-			ZoneLayer[Idx(C)] = 0;
-			if (GridManager)
-			{
-				GridManager->SetCellOccupied(C, true);
-			}
+			CellBuilding.Set(C, B.Id);
+			ZoneLayer.Set(C, 0);
+			SetGridOccupied(C, true);
 		}
 	}
 
 	SpawnVisual(B);
-	Buildings.Add(B);
+	IdToIndex.Add(B.Id, Buildings.Add(B));
 	bNetworkDirty = true;
 	bEnvironmentDirty = true;
 
@@ -300,9 +348,9 @@ int32 AWindwardSimulation::PlaceBuilding(UWindwardBuildingData* Data, FIntPoint 
 		Say(TEXT("Fisher"), TEXT("The wind has run this island for generations. Good to see it pay the bills too."), TEXT("FirstWind"));
 
 		bool bNearHome = false;
-		ForEachInRing(B, Data->NoiseRadius, [&](int32 I, float)
+		ForEachInRing(B, Data->NoiseRadius, [&](const FIntPoint& I, float)
 		{
-			const FWindwardBuilding* Other = FindBuilding(CellBuilding[I]);
+			const FWindwardBuilding* Other = FindBuilding(CellBuilding.Get(I));
 			bNearHome |= Other && Other->Data->Role == EWindwardRole::Home && Other->bLivedIn;
 		});
 		if (bNearHome && Data->NoisePenalty > 0)
@@ -317,7 +365,8 @@ int32 AWindwardSimulation::PlaceBuilding(UWindwardBuildingData* Data, FIntPoint 
 
 bool AWindwardSimulation::RemoveBuilding(int32 BuildingId)
 {
-	const int32 Index = Buildings.IndexOfByPredicate([BuildingId](const FWindwardBuilding& B) { return B.Id == BuildingId; });
+	const int32* Found = IdToIndex.Find(BuildingId);
+	const int32 Index = Found ? *Found : INDEX_NONE;
 	if (Index == INDEX_NONE || !Buildings[Index].Data->bPlayerCanRemove)
 	{
 		return false;
@@ -332,11 +381,8 @@ bool AWindwardSimulation::RemoveBuilding(int32 BuildingId)
 	{
 		for (int32 X = B.Origin.X; X < B.Origin.X + B.Size.X; ++X)
 		{
-			CellBuilding[Idx(FIntPoint(X, Y))] = INDEX_NONE;
-			if (GridManager)
-			{
-				GridManager->SetCellOccupied(FIntPoint(X, Y), false);
-			}
+			CellBuilding.Set(FIntPoint(X, Y), INDEX_NONE);
+			SetGridOccupied(FIntPoint(X, Y), false);
 		}
 	}
 	if (AActor* Visual = B.Visual.Get())
@@ -344,6 +390,7 @@ bool AWindwardSimulation::RemoveBuilding(int32 BuildingId)
 		Visual->Destroy();
 	}
 	Buildings.RemoveAt(Index);
+	RebuildIdIndex();
 	bNetworkDirty = true;
 	bEnvironmentDirty = true;
 	RefreshMetrics();
@@ -355,28 +402,25 @@ int32 AWindwardSimulation::AddRoadCells(const TArray<FIntPoint>& Cells, bool bCh
 	int32 Built = 0;
 	for (const FIntPoint& C : Cells)
 	{
-		if (!InBounds(C) || CellBuilding[Idx(C)] != INDEX_NONE)
+		if (!IsBuildable(C) || CellBuilding.Get(C) != INDEX_NONE)
 		{
 			continue;
 		}
-		const int32 I = Idx(C);
-		if (!RoadLayer[I])
+		const FIntPoint I = C;
+		if (!RoadLayer.Get(I))
 		{
 			if (bChargeCost && !TrySpend(RoadCostPerCell))
 			{
 				break;
 			}
-			RoadLayer[I] = 1;
-			ZoneLayer[I] = 0;
+			RoadLayer.Set(I, 1);
+			ZoneLayer.Set(I, 0);
 			++Built;
-			if (GridManager)
-			{
-				GridManager->SetCellOccupied(C, true);
-			}
+			SetGridOccupied(C, true);
 		}
 		if (bWithPowerLine)
 		{
-			LineLayer[I] = 1;
+			LineLayer.Set(I, 1);
 		}
 	}
 	bNetworkDirty = true;
@@ -390,7 +434,7 @@ int32 AWindwardSimulation::AddPowerLineCells(const TArray<FIntPoint>& Cells, boo
 	int32 Built = 0;
 	for (const FIntPoint& C : Cells)
 	{
-		if (!InBounds(C) || CellBuilding[Idx(C)] != INDEX_NONE || LineLayer[Idx(C)])
+		if (!InBounds(C) || CellBuilding.Get(C) != INDEX_NONE || LineLayer.Get(C))
 		{
 			continue;
 		}
@@ -398,13 +442,10 @@ int32 AWindwardSimulation::AddPowerLineCells(const TArray<FIntPoint>& Cells, boo
 		{
 			break;
 		}
-		LineLayer[Idx(C)] = 1;
-		ZoneLayer[Idx(C)] = 0;
+		LineLayer.Set(C, 1);
+		ZoneLayer.Set(C, 0);
 		++Built;
-		if (GridManager)
-		{
-			GridManager->SetCellOccupied(C, true);
-		}
+		SetGridOccupied(C, true);
 	}
 	bNetworkDirty = true;
 	RefreshMetrics();
@@ -417,22 +458,22 @@ void AWindwardSimulation::ClearCell(FIntPoint Cell)
 	{
 		return;
 	}
-	const int32 I = Idx(Cell);
-	if (RoadLayer[I])
+	const FIntPoint I = Cell;
+	if (RoadLayer.Get(I))
 	{
-		RoadLayer[I] = 0;
+		RoadLayer.Set(I, 0);
 	}
-	else if (LineLayer[I])
+	else if (LineLayer.Get(I))
 	{
-		LineLayer[I] = 0;
+		LineLayer.Set(I, 0);
 	}
 	else
 	{
-		ZoneLayer[I] = 0;
+		ZoneLayer.Set(I, 0);
 	}
-	if (GridManager && CellBuilding[I] == INDEX_NONE)
+	if (GridManager && CellBuilding.Get(I) == INDEX_NONE)
 	{
-		GridManager->SetCellOccupied(Cell, RoadLayer[I] || LineLayer[I]);
+		SetGridOccupied(Cell, RoadLayer.Get(I) || LineLayer.Get(I));
 	}
 	bNetworkDirty = true;
 	bEnvironmentDirty = true;
@@ -447,17 +488,17 @@ int32 AWindwardSimulation::PaintZone(const TArray<FIntPoint>& Cells, EWindwardZo
 		{
 			continue;
 		}
-		const int32 I = Idx(C);
-		const bool bGridBlocked = GridManager && !GridManager->IsCellValidAndFree(C);
-		if (CellBuilding[I] != INDEX_NONE || RoadLayer[I] || LineLayer[I] || bGridBlocked)
+		const FIntPoint I = C;
+		const bool bGridBlocked = GridBlocked(C);
+		if (CellBuilding.Get(I) != INDEX_NONE || RoadLayer.Get(I) || LineLayer.Get(I) || bGridBlocked)
 		{
 			continue;
 		}
-		if (Zone != EWindwardZone::None && !IsNearRoad(C))
+		if (Zone != EWindwardZone::None && (!IsNearRoad(C) || !IsBuildable(C)))
 		{
 			continue;
 		}
-		ZoneLayer[I] = static_cast<uint8>(Zone);
+		ZoneLayer.Set(I, static_cast<uint8>(Zone));
 		++Painted;
 	}
 	return Painted;
@@ -784,7 +825,7 @@ void AWindwardSimulation::StepMonth()
 		{
 			if (B.Data->Role == EWindwardRole::Home && B.bLivedIn)
 			{
-				Sum += PollutionLayer[Idx(B.Origin)];
+				Sum += PollutionLayer.Get(B.Origin);
 				++Count;
 			}
 		}
@@ -808,36 +849,41 @@ void AWindwardSimulation::StepMonth()
 
 void AWindwardSimulation::RebuildNetworks()
 {
-	const int32 N = Width * Height;
-	NetworkOf.Init(INDEX_NONE, N);
+	// Only cells that conduct (buildings, power lines, and roads if they carry power) are visited,
+	// so the cost grows with the town, not the map.
+	NetworkOf.Reset(INDEX_NONE);
 	NetworkHasSource.Reset();
 
-	int32 NextNet = 0;
-	TArray<int32> Stack;
-	for (int32 i = 0; i < N; ++i)
+	TArray<FIntPoint> Seeds;
+	Seeds.Reserve(CellBuilding.Cells.Num() + LineLayer.Cells.Num());
+	for (const TPair<FIntPoint, int32>& P : CellBuilding.Cells) { Seeds.Add(P.Key); }
+	for (const TPair<FIntPoint, uint8>& P : LineLayer.Cells) { Seeds.Add(P.Key); }
+	if (bRoadsCarryPower)
 	{
-		if (NetworkOf[i] != INDEX_NONE || !IsConductor(i))
+		for (const TPair<FIntPoint, uint8>& P : RoadLayer.Cells) { Seeds.Add(P.Key); }
+	}
+
+	int32 NextNet = 0;
+	TArray<FIntPoint> Stack;
+	for (const FIntPoint& Seed0 : Seeds)
+	{
+		if (NetworkOf.Get(Seed0) != INDEX_NONE || !IsConductor(Seed0))
 		{
 			continue;
 		}
-		NetworkOf[i] = NextNet;
+		NetworkOf.Set(Seed0, NextNet);
 		Stack.Reset();
-		Stack.Add(i);
+		Stack.Add(Seed0);
 		while (Stack.Num() > 0)
 		{
-			const int32 K = Stack.Pop(EAllowShrinking::No);
-			const FIntPoint C(K % Width, K / Width);
+			const FIntPoint C = Stack.Pop(EAllowShrinking::No);
 			for (const FIntPoint& D : GDirs)
 			{
 				const FIntPoint NC = C + D;
-				if (InBounds(NC))
+				if (InBounds(NC) && NetworkOf.Get(NC) == INDEX_NONE && IsConductor(NC))
 				{
-					const int32 NI = Idx(NC);
-					if (NetworkOf[NI] == INDEX_NONE && IsConductor(NI))
-					{
-						NetworkOf[NI] = NextNet;
-						Stack.Add(NI);
-					}
+					NetworkOf.Set(NC, NextNet);
+					Stack.Add(NC);
 				}
 			}
 		}
@@ -845,12 +891,12 @@ void AWindwardSimulation::RebuildNetworks()
 		++NextNet;
 	}
 
-	TArray<int32> Dist;
-	Dist.Init(MAX_int32, N);
-	TArray<int32> Queue;
+	// Distance (in cells along the network) from the nearest power source, used to decide who goes dark first.
+	TMap<FIntPoint, int32> Dist;
+	TArray<FIntPoint> Queue;
 	for (FWindwardBuilding& B : Buildings)
 	{
-		B.NetworkId = NetworkOf[Idx(B.Origin)];
+		B.NetworkId = NetworkOf.Get(B.Origin);
 		if (B.NetworkId != INDEX_NONE && IsSource(B))
 		{
 			NetworkHasSource[B.NetworkId] = true;
@@ -858,11 +904,11 @@ void AWindwardSimulation::RebuildNetworks()
 			{
 				for (int32 X = B.Origin.X; X < B.Origin.X + B.Size.X; ++X)
 				{
-					const int32 I = Idx(FIntPoint(X, Y));
-					if (Dist[I] != 0)
+					const FIntPoint C(X, Y);
+					if (!Dist.Contains(C))
 					{
-						Dist[I] = 0;
-						Queue.Add(I);
+						Dist.Add(C, 0);
+						Queue.Add(C);
 					}
 				}
 			}
@@ -870,19 +916,15 @@ void AWindwardSimulation::RebuildNetworks()
 	}
 	for (int32 Head = 0; Head < Queue.Num(); ++Head)
 	{
-		const int32 K = Queue[Head];
-		const FIntPoint C(K % Width, K / Width);
+		const FIntPoint C = Queue[Head];
+		const int32 Here = Dist.FindRef(C);
 		for (const FIntPoint& D : GDirs)
 		{
 			const FIntPoint NC = C + D;
-			if (InBounds(NC))
+			if (InBounds(NC) && !Dist.Contains(NC) && IsConductor(NC))
 			{
-				const int32 NI = Idx(NC);
-				if (Dist[NI] == MAX_int32 && IsConductor(NI))
-				{
-					Dist[NI] = Dist[K] + 1;
-					Queue.Add(NI);
-				}
+				Dist.Add(NC, Here + 1);
+				Queue.Add(NC);
 			}
 		}
 	}
@@ -894,7 +936,10 @@ void AWindwardSimulation::RebuildNetworks()
 		{
 			for (int32 X = B.Origin.X; X < B.Origin.X + B.Size.X; ++X)
 			{
-				Best = FMath::Min(Best, Dist[Idx(FIntPoint(X, Y))]);
+				if (const int32* Found = Dist.Find(FIntPoint(X, Y)))
+				{
+					Best = FMath::Min(Best, *Found);
+				}
 			}
 		}
 		B.DistanceToSource = Best;
@@ -909,13 +954,12 @@ void AWindwardSimulation::RecalculateEnvironment()
 		RebuildNetworks();
 	}
 
-	const int32 N = Width * Height;
-	TArray<float> Cleaning;
-	Cleaning.Init(0.0f, N);
-	PollutionLayer.Init(0.0f, N);
-	NoiseLayer.Init(0, N);
-	ParkRing.Init(0, N);
-	MarketRing.Init(0, N);
+	// Sparse: only cells inside some building's ring are touched.
+	TMap<FIntPoint, float> Cleaning;
+	PollutionLayer.Reset(0.0f);
+	NoiseLayer.Reset(0);
+	ParkRing.Reset(0);
+	MarketRing.Reset(0);
 
 	for (const FWindwardBuilding& B : Buildings)
 	{
@@ -924,63 +968,32 @@ void AWindwardSimulation::RecalculateEnvironment()
 		if (bActive && D->Pollution > 0.0f)
 		{
 			// Smoke drifts with the wind: it reaches further downwind and less far upwind (an egg-shaped plume).
-			float Down, Up, Strength;
-			PlumeMultipliers(Down, Up, Strength);
-			const float R = static_cast<float>(D->PollutionRadius);
-			const int32 Reach = FMath::CeilToInt(R * FMath::Max(Down, 1.0f));
-			const FVector2D Perp(-PlumeDir.Y, PlumeDir.X);
-			const int32 X1 = B.Origin.X + B.Size.X - 1;
-			const int32 Y1 = B.Origin.Y + B.Size.Y - 1;
-			for (int32 Y = FMath::Max(0, B.Origin.Y - Reach); Y <= FMath::Min(Height - 1, Y1 + Reach); ++Y)
-			{
-				for (int32 X = FMath::Max(0, B.Origin.X - Reach); X <= FMath::Min(Width - 1, X1 + Reach); ++X)
-				{
-					// Offset from the nearest point of the footprint.
-					const int32 OffX = X < B.Origin.X ? X - B.Origin.X : X > X1 ? X - X1 : 0;
-					const int32 OffY = Y < B.Origin.Y ? Y - B.Origin.Y : Y > Y1 ? Y - Y1 : 0;
-					const FVector2D V(static_cast<double>(OffX), static_cast<double>(OffY));
-					if (R <= 0.0f)
-					{
-						if (V.IsNearlyZero())
-						{
-							PollutionLayer[Idx(FIntPoint(X, Y))] += D->Pollution * Strength;
-						}
-						continue;
-					}
-					const float Along = FVector2D::DotProduct(V, PlumeDir);
-					const float Across = FVector2D::DotProduct(V, Perp);
-					const float AlongReach = R * (Along >= 0.0f ? Down : Up);
-					const float Dist = R * FMath::Sqrt(FMath::Square(Along / FMath::Max(AlongReach, 0.01f)) + FMath::Square(Across / R));
-					if (Dist <= R)
-					{
-						PollutionLayer[Idx(FIntPoint(X, Y))] += D->Pollution * Strength * (1.0f - Dist / (R + 1.0f));
-					}
-				}
-			}
+			ForEachPlumeCell(B.Origin, B.Size, D->Pollution, D->PollutionRadius,
+				[&](const FIntPoint& C, float Amount) { PollutionLayer.Cells.FindOrAdd(C) += Amount; });
 		}
 		if (bActive && D->NoisePenalty > 0)
 		{
-			ForEachInRing(B, D->NoiseRadius, [&](int32 I, float) { NoiseLayer[I] = FMath::Max(NoiseLayer[I], D->NoisePenalty); });
+			ForEachInRing(B, D->NoiseRadius, [&](const FIntPoint& I, float) { NoiseLayer.Set(I, FMath::Max(NoiseLayer.Get(I), D->NoisePenalty)); });
 		}
 		if (D->PollutionCleaning > 0.0f)
 		{
-			ForEachInRing(B, D->PollutionCleaningRadius, [&](int32 I, float) { Cleaning[I] += D->PollutionCleaning; });
+			ForEachInRing(B, D->PollutionCleaningRadius, [&](const FIntPoint& I, float) { Cleaning.FindOrAdd(I) += D->PollutionCleaning; });
 		}
 		if (D->HappinessBonus > 0)
 		{
 			if (D->Role == EWindwardRole::Market && Metrics.Market != EWindwardMarketState::Empty)
 			{
-				ForEachInRing(B, D->HappinessRadius, [&](int32 I, float) { MarketRing[I] = FMath::Max<uint8>(MarketRing[I], static_cast<uint8>(FMath::Clamp(D->HappinessBonus, 0, 255))); });
+				ForEachInRing(B, D->HappinessRadius, [&](const FIntPoint& I, float) { MarketRing.Set(I, FMath::Max<uint8>(MarketRing.Get(I), static_cast<uint8>(FMath::Clamp(D->HappinessBonus, 0, 255)))); });
 			}
 			else if (D->Role != EWindwardRole::Market)
 			{
-				ForEachInRing(B, D->HappinessRadius, [&](int32 I, float) { ParkRing[I] = FMath::Max<uint8>(ParkRing[I], static_cast<uint8>(FMath::Clamp(D->HappinessBonus, 0, 255))); });
+				ForEachInRing(B, D->HappinessRadius, [&](const FIntPoint& I, float) { ParkRing.Set(I, FMath::Max<uint8>(ParkRing.Get(I), static_cast<uint8>(FMath::Clamp(D->HappinessBonus, 0, 255)))); });
 			}
 		}
 	}
-	for (int32 i = 0; i < N; ++i)
+	for (TPair<FIntPoint, float>& P : PollutionLayer.Cells)
 	{
-		PollutionLayer[i] = FMath::Clamp(PollutionLayer[i] - FMath::Min(MaxPollutionCleaningPerCell, Cleaning[i]), 0.0f, 100.0f);
+		P.Value = FMath::Clamp(P.Value - FMath::Min(MaxPollutionCleaningPerCell, Cleaning.FindRef(P.Key)), 0.0f, 100.0f);
 	}
 
 	float HappySum = 0.0f;
@@ -997,7 +1010,7 @@ void AWindwardSimulation::RecalculateEnvironment()
 				B.Happiness = 0.0f;
 				continue;
 			}
-			const int32 I = Idx(B.Origin + FIntPoint(B.Size.X / 2, B.Size.Y / 2));
+			const FIntPoint I = B.Origin + FIntPoint(B.Size.X / 2, B.Size.Y / 2);
 			auto Add = [&B](const FText& Reason, int32 Amount)
 			{
 				if (Amount != 0)
@@ -1010,10 +1023,10 @@ void AWindwardSimulation::RecalculateEnvironment()
 			};
 			Add(LOCTEXT("HStart", "Starting point"), BaseHappiness);
 			Add(LOCTEXT("HIns", "Insulated"), B.bInsulated ? InsulatedBonus : 0);
-			Add(LOCTEXT("HPark", "Park nearby"), ParkRing[I]);
-			Add(LOCTEXT("HMarket", "Market nearby"), MarketRing[I]);
-			Add(LOCTEXT("HPoll", "Pollution"), -FMath::RoundToInt(PollutionLayer[I] * PollutionHappinessFactor));
-			Add(LOCTEXT("HNoise", "Noise"), -NoiseLayer[I]);
+			Add(LOCTEXT("HPark", "Park nearby"), ParkRing.Get(I));
+			Add(LOCTEXT("HMarket", "Market nearby"), MarketRing.Get(I));
+			Add(LOCTEXT("HPoll", "Pollution"), -FMath::RoundToInt(PollutionLayer.Get(I) * PollutionHappinessFactor));
+			Add(LOCTEXT("HNoise", "Noise"), -NoiseLayer.Get(I));
 			Add(LOCTEXT("HBlackout", "Blackout this month"), B.BlackoutHoursThisMonth > 0 ? -BlackoutPenalty : 0);
 
 			int32 Total = 0;
@@ -1025,7 +1038,7 @@ void AWindwardSimulation::RecalculateEnvironment()
 			HappySum += B.Happiness;
 			++Homes;
 			Population += D->Residents;
-			HomesInMarketRing += MarketRing[I] > 0 ? 1 : 0;
+			HomesInMarketRing += MarketRing.Get(I) > 0 ? 1 : 0;
 		}
 		else if (D->Role == EWindwardRole::Industry || (D->Role == EWindwardRole::CoalPlant && B.bOpen))
 		{
@@ -1090,18 +1103,17 @@ bool AWindwardSimulation::GrowOne(EWindwardZone Zone)
 
 	for (UWindwardBuildingData* Data : Options)
 	{
+		// A lot's top-left cell must be zoned, so only zoned cells are checked (cost grows with zones, not the map).
 		TArray<FIntPoint> Lots;
-		for (int32 Y = 0; Y <= Height - Data->Footprint.Y; ++Y)
+		for (const TPair<FIntPoint, uint8>& P : ZoneLayer.Cells)
 		{
-			for (int32 X = 0; X <= Width - Data->Footprint.X; ++X)
+			const FIntPoint& O = P.Key;
+			if (P.Value == static_cast<uint8>(Zone) && LotIsFree(O, Data->Footprint, Zone) && TouchesRoad(O, Data->Footprint) && TouchesPoweredCell(O, Data->Footprint))
 			{
-				const FIntPoint O(X, Y);
-				if (LotIsFree(O, Data->Footprint, Zone) && TouchesRoad(O, Data->Footprint) && TouchesPoweredCell(O, Data->Footprint))
-				{
-					Lots.Add(O);
-				}
+				Lots.Add(O);
 			}
 		}
+		Lots.Sort([](const FIntPoint& A, const FIntPoint& B) { return A.Y != B.Y ? A.Y < B.Y : A.X < B.X; });
 		if (Lots.Num() == 0)
 		{
 			continue;
@@ -1262,7 +1274,7 @@ bool AWindwardSimulation::GetBuildingAt(FIntPoint Cell, FWindwardBuilding& OutBu
 	{
 		return false;
 	}
-	const FWindwardBuilding* B = FindBuilding(CellBuilding[Idx(Cell)]);
+	const FWindwardBuilding* B = FindBuilding(CellBuilding.Get(Cell));
 	if (B)
 	{
 		OutBuilding = *B;
@@ -1280,11 +1292,11 @@ bool AWindwardSimulation::GetBuildingById(int32 BuildingId, FWindwardBuilding& O
 	return B != nullptr;
 }
 
-float AWindwardSimulation::GetPollutionAt(FIntPoint Cell) const { return InBounds(Cell) ? PollutionLayer[Idx(Cell)] : 0.0f; }
-int32 AWindwardSimulation::GetNoiseAt(FIntPoint Cell) const { return InBounds(Cell) ? NoiseLayer[Idx(Cell)] : 0; }
-EWindwardZone AWindwardSimulation::GetZoneAt(FIntPoint Cell) const { return InBounds(Cell) ? static_cast<EWindwardZone>(ZoneLayer[Idx(Cell)]) : EWindwardZone::None; }
-bool AWindwardSimulation::HasRoad(FIntPoint Cell) const { return InBounds(Cell) && RoadLayer[Idx(Cell)]; }
-bool AWindwardSimulation::HasPowerLine(FIntPoint Cell) const { return InBounds(Cell) && LineLayer[Idx(Cell)]; }
+float AWindwardSimulation::GetPollutionAt(FIntPoint Cell) const { return InBounds(Cell) ? PollutionLayer.Get(Cell) : 0.0f; }
+int32 AWindwardSimulation::GetNoiseAt(FIntPoint Cell) const { return InBounds(Cell) ? NoiseLayer.Get(Cell) : 0; }
+EWindwardZone AWindwardSimulation::GetZoneAt(FIntPoint Cell) const { return InBounds(Cell) ? static_cast<EWindwardZone>(ZoneLayer.Get(Cell)) : EWindwardZone::None; }
+bool AWindwardSimulation::HasRoad(FIntPoint Cell) const { return InBounds(Cell) && RoadLayer.Get(Cell); }
+bool AWindwardSimulation::HasPowerLine(FIntPoint Cell) const { return InBounds(Cell) && LineLayer.Get(Cell); }
 
 bool AWindwardSimulation::IsCellPowered(FIntPoint Cell) const
 {
@@ -1292,7 +1304,7 @@ bool AWindwardSimulation::IsCellPowered(FIntPoint Cell) const
 	{
 		return false;
 	}
-	const int32 Net = NetworkOf[Idx(Cell)];
+	const int32 Net = NetworkOf.Get(Cell);
 	return Net != INDEX_NONE && NetworkHasSource.IsValidIndex(Net) && NetworkHasSource[Net];
 }
 
@@ -1340,12 +1352,99 @@ float AWindwardSimulation::GetCarbonPaybackDays(int32 BuildingId) const
 
 FWindwardBuilding* AWindwardSimulation::FindBuilding(int32 Id)
 {
-	return Id == INDEX_NONE ? nullptr : Buildings.FindByPredicate([Id](const FWindwardBuilding& B) { return B.Id == Id; });
+	const int32* Index = IdToIndex.Find(Id);
+	return Index ? &Buildings[*Index] : nullptr;
 }
 
 const FWindwardBuilding* AWindwardSimulation::FindBuilding(int32 Id) const
 {
-	return Id == INDEX_NONE ? nullptr : Buildings.FindByPredicate([Id](const FWindwardBuilding& B) { return B.Id == Id; });
+	const int32* Index = IdToIndex.Find(Id);
+	return Index ? &Buildings[*Index] : nullptr;
+}
+
+void AWindwardSimulation::RebuildIdIndex()
+{
+	IdToIndex.Reset();
+	for (int32 i = 0; i < Buildings.Num(); ++i)
+	{
+		IdToIndex.Add(Buildings[i].Id, i);
+	}
+}
+
+bool AWindwardSimulation::GridBlocked(const FIntPoint& C) const
+{
+	if (!GridManager)
+	{
+		return false;
+	}
+	if (bBounded)
+	{
+		return !GridManager->IsCellValidAndFree(C);
+	}
+	const bool* Occupied = GridManager->OccupancyMap.Find(C);
+	return Occupied && *Occupied;
+}
+
+void AWindwardSimulation::SetGridOccupied(const FIntPoint& C, bool bOccupied)
+{
+	if (!GridManager)
+	{
+		return;
+	}
+	if (bBounded)
+	{
+		GridManager->SetCellOccupied(C, bOccupied);
+	}
+	else
+	{
+		GridManager->OccupancyMap.FindOrAdd(C) = bOccupied;
+	}
+}
+
+EWindwardTerrain AWindwardSimulation::GetTerrainAt(FIntPoint Cell) const
+{
+	if (!bUseNoiseTerrain || FMath::Max(FMath::Abs(Cell.X - Width / 2), FMath::Abs(Cell.Y - Height / 2)) <= GuaranteedLandRadius)
+	{
+		return EWindwardTerrain::Land;
+	}
+	// Two octaves of Perlin noise, offset by the seed, so every cell's terrain is known without storing it.
+	const float Scale = 1.0f / FMath::Max(NoiseFeatureSize, 1.0f);
+	const FVector2D Offset(static_cast<double>(RandomSeed % 1000) * 17.31, static_cast<double>(RandomSeed % 997) * 11.07);
+	const FVector2D P(Cell.X * Scale, Cell.Y * Scale);
+	const float N = 0.7f * FMath::PerlinNoise2D(P + Offset) + 0.3f * FMath::PerlinNoise2D(P * 2.7 + Offset * 0.5);
+	return N < WaterBelow ? EWindwardTerrain::Water : N > HillsAbove ? EWindwardTerrain::Hill : EWindwardTerrain::Land;
+}
+
+void AWindwardSimulation::PreviewPlume(UWindwardBuildingData* Data, FIntPoint Origin, bool bRotated, TArray<FIntPoint>& OutCells, TArray<float>& OutPollution) const
+{
+	OutCells.Reset();
+	OutPollution.Reset();
+	if (!Data || Data->Pollution <= 0.0f)
+	{
+		return;
+	}
+	const FIntPoint Size = bRotated ? FIntPoint(Data->Footprint.Y, Data->Footprint.X) : Data->Footprint;
+	ForEachPlumeCell(Origin, Size, Data->Pollution, Data->PollutionRadius, [&](const FIntPoint& C, float Amount)
+	{
+		OutCells.Add(C);
+		OutPollution.Add(FMath::Min(Amount, 100.0f));
+	});
+}
+
+void AWindwardSimulation::PreviewPlumeOfBuilding(int32 BuildingId, TArray<FIntPoint>& OutCells, TArray<float>& OutPollution) const
+{
+	OutCells.Reset();
+	OutPollution.Reset();
+	const FWindwardBuilding* B = FindBuilding(BuildingId);
+	if (!B || B->Data->Pollution <= 0.0f || (B->Data->Role == EWindwardRole::CoalPlant && !B->bOpen))
+	{
+		return;
+	}
+	ForEachPlumeCell(B->Origin, B->Size, B->Data->Pollution, B->Data->PollutionRadius, [&](const FIntPoint& C, float Amount)
+	{
+		OutCells.Add(C);
+		OutPollution.Add(FMath::Min(Amount, 100.0f));
+	});
 }
 
 bool AWindwardSimulation::IsSource(const FWindwardBuilding& B) const
@@ -1386,9 +1485,9 @@ float AWindwardSimulation::WindFactor() const
 	return TodayWind == EWindwardWind::Calm ? WindFactors.X : TodayWind == EWindwardWind::Medium ? WindFactors.Y : WindFactors.Z;
 }
 
-bool AWindwardSimulation::IsConductor(int32 I) const
+bool AWindwardSimulation::IsConductor(const FIntPoint& C) const
 {
-	return CellBuilding[I] != INDEX_NONE || LineLayer[I] || (bRoadsCarryPower && RoadLayer[I]);
+	return CellBuilding.Get(C) != INDEX_NONE || LineLayer.Get(C) || (bRoadsCarryPower && RoadLayer.Get(C));
 }
 
 bool AWindwardSimulation::TouchesRoad(const FIntPoint& Origin, const FIntPoint& Size) const
@@ -1449,9 +1548,9 @@ bool AWindwardSimulation::LotIsFree(const FIntPoint& Origin, const FIntPoint& Si
 		{
 			const FIntPoint C(X, Y);
 			if (!InBounds(C)) return false;
-			const int32 I = Idx(C);
-			if (ZoneLayer[I] != static_cast<uint8>(Zone) || CellBuilding[I] != INDEX_NONE || RoadLayer[I] || LineLayer[I]) return false;
-			if (GridManager && !GridManager->IsCellValidAndFree(C)) return false;
+			const FIntPoint I = C;
+			if (ZoneLayer.Get(I) != static_cast<uint8>(Zone) || CellBuilding.Get(I) != INDEX_NONE || RoadLayer.Get(I) || LineLayer.Get(I)) return false;
+			if (GridBlocked(C)) return false;
 		}
 	}
 	return true;
@@ -1624,38 +1723,35 @@ void AWindwardSimulation::DrawDebugLayers() const
 		DrawDebugDirectionalArrow(World, Low, Low + SmokeDir * Tile * (1.5f + 1.5f * PlumePush), Tile * 0.8f, FColor(150, 120, 90), false, -1.0f, 0, 5.0f);
 	}
 
-	for (int32 Y = 0; Y < Height; ++Y)
+	for (const TPair<FIntPoint, uint8>& Z : ZoneLayer.Cells)
 	{
-		for (int32 X = 0; X < Width; ++X)
+		if (CellBuilding.Get(Z.Key) == INDEX_NONE)
 		{
-			const FIntPoint C(X, Y);
-			const int32 I = Idx(C);
-			const FVector P = GridManager->GridToWorld(C);
-
-			if (ZoneLayer[I] && CellBuilding[I] == INDEX_NONE)
+			const FColor ZoneColor = Z.Value == static_cast<uint8>(EWindwardZone::Homes) ? FColor(255, 209, 102) : FColor(255, 140, 90);
+			DrawDebugBox(World, GridManager->GridToWorld(Z.Key) + FVector(0, 0, 3), FVector(Tile * 0.45f, Tile * 0.45f, 1.0f), ZoneColor, false, -1.0f, 0, 3.0f);
+		}
+	}
+	for (const TPair<FIntPoint, uint8>& L : LineLayer.Cells)
+	{
+		const FIntPoint C = L.Key;
+		const FVector Pole = GridManager->GridToWorld(C) + FVector(-Tile * 0.3f, -Tile * 0.3f, 0.0f);
+		const FColor LineColor = IsCellPowered(C) ? FColor(90, 220, 120) : FColor(255, 90, 70);
+		DrawDebugLine(World, Pole, Pole + FVector(0, 0, Tile * 0.6f), LineColor, false, -1.0f, 0, 3.0f);
+		for (const FIntPoint& D : { FIntPoint(1, 0), FIntPoint(0, 1) })
+		{
+			if (HasPowerLine(C + D))
 			{
-				const FColor ZoneColor = ZoneLayer[I] == static_cast<uint8>(EWindwardZone::Homes) ? FColor(255, 209, 102) : FColor(255, 140, 90);
-				DrawDebugBox(World, P + FVector(0, 0, 3), FVector(Tile * 0.45f, Tile * 0.45f, 1.0f), ZoneColor, false, -1.0f, 0, 3.0f);
+				const FVector Next = GridManager->GridToWorld(C + D) + FVector(-Tile * 0.3f, -Tile * 0.3f, Tile * 0.6f);
+				DrawDebugLine(World, Pole + FVector(0, 0, Tile * 0.6f), Next, LineColor, false, -1.0f, 0, 2.0f);
 			}
-			if (LineLayer[I])
-			{
-				const FVector Pole = P + FVector(-Tile * 0.3f, -Tile * 0.3f, 0.0f);
-				const FColor LineColor = IsCellPowered(C) ? FColor(90, 220, 120) : FColor(255, 90, 70);
-				DrawDebugLine(World, Pole, Pole + FVector(0, 0, Tile * 0.6f), LineColor, false, -1.0f, 0, 3.0f);
-				for (const FIntPoint& D : { FIntPoint(1, 0), FIntPoint(0, 1) })
-				{
-					if (HasPowerLine(C + D))
-					{
-						const FVector Next = GridManager->GridToWorld(C + D) + FVector(-Tile * 0.3f, -Tile * 0.3f, Tile * 0.6f);
-						DrawDebugLine(World, Pole + FVector(0, 0, Tile * 0.6f), Next, LineColor, false, -1.0f, 0, 2.0f);
-					}
-				}
-			}
-			if (PollutionLayer[I] >= 10.0f)
-			{
-				const uint8 A = static_cast<uint8>(FMath::Clamp(PollutionLayer[I] * 2.5f, 0.0f, 255.0f));
-				DrawDebugPoint(World, P + FVector(0, 0, Tile * 1.2f), 4.0f + PollutionLayer[I] * 0.15f, FColor(120, 108, 98, A), false, -1.0f);
-			}
+		}
+	}
+	for (const TPair<FIntPoint, float>& P : PollutionLayer.Cells)
+	{
+		if (P.Value >= 10.0f)
+		{
+			const uint8 A = static_cast<uint8>(FMath::Clamp(P.Value * 2.5f, 0.0f, 255.0f));
+			DrawDebugPoint(World, GridManager->GridToWorld(P.Key) + FVector(0, 0, Tile * 1.2f), 4.0f + P.Value * 0.15f, FColor(120, 108, 98, A), false, -1.0f);
 		}
 	}
 }

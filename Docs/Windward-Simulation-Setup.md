@@ -101,6 +101,27 @@ Pollution drifts with the wind instead of spreading in a circle. It reaches twic
 - **Settings:** on the simulation actor under Windward → Tuning → Wind and Pollution. `PrevailingWindTowardDegrees` is the usual direction the wind blows toward, on the grid: 0 = +X, 90 = +Y, 180 = -X. The default of 180 blows the coal plant's smoke over the starting town. The other settings are the daily wobble, the downwind stretch, the upwind shrink and the calm boost.
 - **For the UI:** `Wind Toward Degrees`, `Smoke Drift Degrees` and `Smoke Push` in Windward Metrics, and `Get Plume Shape` for the placement preview.
 - **Debug view:** two arrows near the grid corner. White is today's wind; brown is where smoke drifts this month.
+- **Wind dial (in game):** `AWindwardHUD` draws a dial in the top-right corner. The white arrow is today's wind, and the brown arrow is where smoke drifts this month (longer means stronger). The arrows follow the camera. It's the default HUD of `BuilderGameModeBase`.
+- **Plume preview (in game):** brown squares show where smoke lands when you place a polluting building, or hover over one that already exists. Bigger squares mean more smoke. Settings are on the player controller under Windward → Plume Preview.
+
+## Infinite maps
+
+The simulation stores only cells that hold something, and never loops over the whole map, so its cost grows with the town, not the map size.
+
+- **`bUnboundedWorld`** on the simulation removes the grid edges.
+- **`bUseNoiseTerrain`** generates land, water and hills from Perlin noise (seeded by `RandomSeed`), worked out per cell on demand. `GuaranteedLandRadius` keeps the start flat.
+- What's still needed for a truly endless map (chunked ground and building meshes, removing the controller's bounds clamps, saving) is listed in the handover doc.
+
+## Console test commands
+
+Open the console with the backtick (`) key in Play:
+
+| Command | Does |
+| --- | --- |
+| `WindwardTestTown` | Builds a road with a power line, Homes and Industry zones beside it, and a wind turbine |
+| `WindwardTerrainSample` | Prints a patch of noise-generated terrain to the log (`~` water, `^` hills, `.` land) |
+
+Launch flag `-WindwardShot` saves one screenshot to `Saved/Screenshots/WindwardShot.png` after 12 seconds (for checking visuals without a person watching).
 
 ## Not done yet
 

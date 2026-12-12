@@ -76,6 +76,17 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward")
 	TObjectPtr<UWindwardBuildingData> SelectedBuilding;
 
+	/** Shows where smoke lands (this month's wind) when placing a polluting building or hovering over one. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Plume Preview")
+	bool bShowPlumePreview = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Plume Preview")
+	FLinearColor PlumePreviewColor = FLinearColor(0.45f, 0.33f, 0.22f, 1.0f);
+
+	/** Pollution at which a preview square reaches full size. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Plume Preview", meta = (ClampMin = "1"))
+	float PlumeFullSizeAt = 60.0f;
+
 	/** R toggles. Swaps the footprint's width and depth. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward")
 	bool bRotateBuilding = false;
@@ -114,6 +125,14 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Windward")
 	AWindwardSimulation* GetSimulation() const;
 
+	/** Console test: builds a road with a power line, Homes and Industry zones beside it, and a wind turbine. */
+	UFUNCTION(Exec)
+	void WindwardTestTown();
+
+	/** Console test: prints a patch of noise-generated terrain to the log (~ water, ^ hills, . land). */
+	UFUNCTION(Exec)
+	void WindwardTerrainSample(int32 OriginX = -40, int32 OriginY = -20);
+
 	UFUNCTION(BlueprintPure, Category = "Windward")
 	FIntPoint GetHoveredCell() const { return HoveredCell; }
 
@@ -140,6 +159,17 @@ private:
 
 	bool bIsDraggingArea = false;
 	FIntPoint AreaStartCell = FIntPoint::ZeroValue;
+
+	void UpdatePlumePreview();
+	void ClearPlumePreview();
+
+	UPROPERTY()
+	TObjectPtr<AActor> PlumePreviewActor;
+
+	UPROPERTY()
+	TObjectPtr<class UInstancedStaticMeshComponent> PlumeISM;
+
+	FString LastPlumeKey;
 
 	UPROPERTY()
 	TObjectPtr<AGridManager> GridManager;
