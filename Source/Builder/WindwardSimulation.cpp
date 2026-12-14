@@ -11,6 +11,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+#include "GameFramework/RotatingMovementComponent.h"
 #include "WindwardPlaceholderArt.h"
 
 #define LOCTEXT_NAMESPACE "Windward"
@@ -241,6 +242,9 @@ void AWindwardSimulation::Tick(float DeltaTime)
 	{
 		RebuildRoadGrid();
 	}
+	UpdateSmoke(DeltaTime);
+	UpdatePops(DeltaTime);
+	UpdateTurbineSpin();
 
 	if (bDrawDebugLayers)
 	{
@@ -1649,6 +1653,15 @@ void AWindwardSimulation::SpawnVisual(FWindwardBuilding& B)
 #endif
 			B.Visual = Model;
 			UpdateVisual(B);
+			if (B.Data->Role == EWindwardRole::Wind)
+			{
+				LastSpinWind = -1;   // set the new turbine's speed on the next tick
+			}
+			if (BuildPopSeconds > 0.0f && HasActorBegunPlay())
+			{
+				Model->SetActorScale3D(FVector(1.0f, 1.0f, 0.02f));
+				Pops.Add({ Model, 0.0f });
+			}
 			return;
 		}
 	}
@@ -2085,6 +2098,7 @@ void AWindwardSimulation::DrawDebugLayers() const
 	const float Tile = GridManager->TileSize;
 
 	// Wind arrows near the grid corner: white = today's wind, brown = where smoke drifts this month.
+	if (bShowDebugWindArrows)
 	{
 		const FVector Corner = GridManager->GridToWorld(FIntPoint(2, 2)) + FVector(0, 0, Tile * 1.5f);
 		const float TodayRad = FMath::DegreesToRadians(TodayWindTowardDegrees);
@@ -2120,7 +2134,7 @@ void AWindwardSimulation::DrawDebugLayers() const
 	}
 	for (const TPair<FIntPoint, float>& P : PollutionLayer.Cells)
 	{
-		if (P.Value >= 10.0f)
+		if (bShowPollutionDots && P.Value >= 10.0f)
 		{
 			const uint8 A = static_cast<uint8>(FMath::Clamp(P.Value * 2.5f, 0.0f, 255.0f));
 			DrawDebugPoint(World, GridManager->GridToWorld(P.Key) + FVector(0, 0, Tile * 1.2f), 4.0f + P.Value * 0.15f, FColor(120, 108, 98, A), false, -1.0f);
@@ -2155,6 +2169,195 @@ void AWindwardSimulation::ShowDebugText() const
 	for (int32 i = Lines.Num() - 1; i >= 0; --i)
 	{
 		GEngine->AddOnScreenDebugMessage(KeyBase + i, 0.0f, i == 0 ? FColor::White : FColor(180, 220, 255), Lines[i]);
+	}
+}
+
+// ============================================================ Effects
+
+void AWindwardSimulation::UpdateSmoke(float DeltaTime)
+{
+	UWorld* World = GetWorld();
+	if (!World || !GridManager)
+	{
+		return;
+	}
+	const float Tile = GridManager->TileSize;
+
+	if (!SmokeISM)
+	{
+		UStaticMesh* Sphere = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+		UMaterialInterface* Flat = LoadObject<UMaterialInterface>(nullptr, GSolidMaterialPath);
+		auto Make = [&](const TCHAR* Name, const FLinearColor& Color)
+		{
+			UInstancedStaticMeshComponent* ISM = NewObject<UInstancedStaticMeshComponent>(this, Name);
+			ISM->SetupAttachment(RootComponent);
+			ISM->SetUsingAbsoluteLocation(true);
+			ISM->SetUsingAbsoluteRotation(true);
+			ISM->SetUsingAbsoluteScale(true);
+			ISM->SetMobility(EComponentMobility::Movable);
+			ISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			ISM->SetCastShadow(false);
+			ISM->SetStaticMesh(Sphere);
+			ISM->RegisterComponent();
+			ISM->SetWorldTransform(FTransform::Identity);
+			if (Flat)
+			{
+				if (UMaterialInstanceDynamic* MID = ISM->CreateAndSetMaterialInstanceDynamicFromMaterial(0, Flat))
+				{
+					MID->SetVectorParameterValue(TEXT("Color"), Color);
+				}
+			}
+			return ISM;
+		};
+		SmokeISM = Make(TEXT("ChimneySmoke"), SmokeColor);
+		SteamISM = Make(TEXT("CoolingSteam"), SteamColor);
+	}
+
+	// Wind pushes the puffs: calm barely, strong a lot.
+	const float WindSpeed = TodayWind == EWindwardWind::Calm ? 0.08f : TodayWind == EWindwardWind::Medium ? 0.3f : 0.6f;
+	const float WindRad = FMath::DegreesToRadians(TodayWindTowardDegrees);
+	const FVector WindVel = FVector(FMath::Cos(WindRad), FMath::Sin(WindRad), 0.0f) * WindSpeed * Tile;
+
+	// Emit. The coal plant smokes in proportion to how much power coal gives right now.
+	if (bChimneySmoke && !bPaused)
+	{
+		const float CoalMaxKW = [&]()
+		{
+			float Max = 0.0f;
+			for (const FWindwardBuilding& B : Buildings)
+			{
+				if (B.Data && B.Data->Role == EWindwardRole::CoalPlant && B.bOpen) Max += B.Data->MaxOutputKW;
+			}
+			return Max;
+		}();
+		// Small towns use a fraction of the plant's capacity: compare to demand so the plume reads clearly.
+		const float CoalShare = Metrics.DemandKW > 1.0f ? FMath::Clamp(Metrics.FromCoalKW / Metrics.DemandKW, 0.0f, 1.0f) : 0.0f;
+		const float SpeedScale = FMath::Clamp(Speed, 1.0f, 4.0f);
+
+		for (const FWindwardBuilding& B : Buildings)
+		{
+			AActor* Visual = B.Visual.Get();
+			if (!Visual || !B.Data)
+			{
+				continue;
+			}
+			float Rate = 0.0f;
+			if (B.Data->Role == EWindwardRole::CoalPlant)
+			{
+				Rate = (B.bOpen && CoalMaxKW > 0.0f) ? CoalSmokeRate * CoalShare : 0.0f;
+			}
+			else if (B.Data->Role == EWindwardRole::Industry)
+			{
+				Rate = B.bDark ? 0.0f : IndustrySmokeRate;
+			}
+			if (Rate <= 0.0f)
+			{
+				continue;
+			}
+			TArray<USceneComponent*> Comps;
+			Visual->GetComponents<USceneComponent>(Comps);
+			for (USceneComponent* C : Comps)
+			{
+				const bool bSmoke = C->ComponentHasTag(WindwardPlaceholderArt::SmokeTag);
+				const bool bSteam = C->ComponentHasTag(WindwardPlaceholderArt::SteamTag);
+				if (!bSmoke && !bSteam)
+				{
+					continue;
+				}
+				const float R = (bSteam ? Rate * 0.6f : Rate) * SpeedScale;
+				if (FMath::FRand() < R * DeltaTime)
+				{
+					FSmokePuff P;
+					P.bSteam = bSteam;
+					P.Pos = C->GetComponentLocation() + FVector(FMath::FRandRange(-0.05f, 0.05f), FMath::FRandRange(-0.05f, 0.05f), 0.0f) * Tile;
+					P.Vel = FVector(0.0f, 0.0f, (bSteam ? 0.45f : 0.35f) * Tile) + WindVel * FMath::FRandRange(0.7f, 1.2f);
+					P.Life = FMath::FRandRange(3.5f, 5.5f);
+					P.Size = (bSteam ? 0.6f : 0.4f) * FMath::FRandRange(0.8f, 1.2f);
+					Puffs.Add(P);
+				}
+			}
+		}
+	}
+
+	// Move, grow, and shrink away at the end of life.
+	for (int32 i = Puffs.Num() - 1; i >= 0; --i)
+	{
+		FSmokePuff& P = Puffs[i];
+		P.Age += DeltaTime;
+		if (P.Age >= P.Life)
+		{
+			Puffs.RemoveAtSwap(i);
+			continue;
+		}
+		P.Vel = FMath::VInterpTo(P.Vel, FVector(WindVel.X, WindVel.Y, P.Vel.Z * 0.98f), DeltaTime, 0.6f);
+		P.Pos += P.Vel * DeltaTime;
+	}
+	if (Puffs.Num() > 1500)
+	{
+		Puffs.RemoveAt(0, Puffs.Num() - 1500);
+	}
+
+	TArray<FTransform> SmokeXf, SteamXf;
+	for (const FSmokePuff& P : Puffs)
+	{
+		const float T = P.Age / P.Life;
+		const float Grow = FMath::Lerp(0.5f, 1.6f, FMath::Min(T * 1.5f, 1.0f));
+		const float Fade = T > 0.65f ? 1.0f - (T - 0.65f) / 0.35f : 1.0f;
+		const float D = P.Size * Grow * Fade * Tile / 100.0f;
+		(P.bSteam ? SteamXf : SmokeXf).Add(FTransform(FRotator::ZeroRotator, P.Pos, FVector(D, D, D * 0.8f)));
+	}
+	SmokeISM->ClearInstances();
+	SteamISM->ClearInstances();
+	if (SmokeXf.Num() > 0) SmokeISM->AddInstances(SmokeXf, false, true);
+	if (SteamXf.Num() > 0) SteamISM->AddInstances(SteamXf, false, true);
+}
+
+void AWindwardSimulation::UpdatePops(float DeltaTime)
+{
+	for (int32 i = Pops.Num() - 1; i >= 0; --i)
+	{
+		FBuildPop& Pop = Pops[i];
+		AActor* A = Pop.Actor.Get();
+		if (!A)
+		{
+			Pops.RemoveAtSwap(i);
+			continue;
+		}
+		Pop.Time += DeltaTime;
+		const float T = FMath::Clamp(Pop.Time / FMath::Max(BuildPopSeconds, 0.01f), 0.0f, 1.0f);
+		// Ease out with a little overshoot.
+		const float C1 = 1.70158f, C3 = C1 + 1.0f;
+		const float E = 1.0f + C3 * FMath::Pow(T - 1.0f, 3.0f) + C1 * FMath::Pow(T - 1.0f, 2.0f);
+		A->SetActorScale3D(FVector(1.0f, 1.0f, FMath::Max(0.02f, E)));
+		if (T >= 1.0f)
+		{
+			A->SetActorScale3D(FVector::OneVector);
+			Pops.RemoveAtSwap(i);
+		}
+	}
+}
+
+void AWindwardSimulation::UpdateTurbineSpin()
+{
+	const int32 WindNow = static_cast<int32>(TodayWind) + (bPaused ? 10 : 0);
+	if (!bTurbinesFollowWind || WindNow == LastSpinWind)
+	{
+		return;
+	}
+	LastSpinWind = WindNow;
+	const float Factor = bPaused ? 0.0f : TodayWind == EWindwardWind::Calm ? 0.3f : TodayWind == EWindwardWind::Medium ? 1.0f : 1.9f;
+	for (const FWindwardBuilding& B : Buildings)
+	{
+		AActor* Visual = B.Visual.Get();
+		if (!Visual || !B.Data || B.Data->Role != EWindwardRole::Wind)
+		{
+			continue;
+		}
+		if (URotatingMovementComponent* Spin = Visual->FindComponentByClass<URotatingMovementComponent>())
+		{
+			const float Base = B.Data->Footprint.X >= 2 ? 70.0f : 140.0f;
+			Spin->RotationRate = FRotator(0.0f, 0.0f, Base * Factor);
+		}
 	}
 }
 

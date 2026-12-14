@@ -517,6 +517,42 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Road Grid")
 	TObjectPtr<UMaterialInterface> RoadGridMaterial;
 
+	// ================= Visual effects =================
+
+	/** Chimneys smoke and cooling towers steam. The coal plant's smoke follows how much power coal supplies right now. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Effects")
+	bool bChimneySmoke = true;
+
+	/** Puffs a second from the coal plant's chimney at full coal output. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Effects", meta = (ClampMin = "0"))
+	float CoalSmokeRate = 7.0f;
+
+	/** Puffs a second from each factory or workshop chimney. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Effects", meta = (ClampMin = "0"))
+	float IndustrySmokeRate = 1.2f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Effects")
+	FLinearColor SmokeColor = FLinearColor(0.10f, 0.095f, 0.09f, 1.0f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Effects")
+	FLinearColor SteamColor = FLinearColor(0.85f, 0.86f, 0.88f, 1.0f);
+
+	/** Turbine blades turn with today's wind. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Effects")
+	bool bTurbinesFollowWind = true;
+
+	/** New buildings rise out of the ground (seconds; 0 = appear at once). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Effects", meta = (ClampMin = "0"))
+	float BuildPopSeconds = 0.45f;
+
+	/** Debug: brown dots where pollution lands (the HUD and smoke replace them). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Debug")
+	bool bShowPollutionDots = false;
+
+	/** Debug: wind arrows near the grid corner (the HUD's wind dial replaces them). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Debug")
+	bool bShowDebugWindArrows = false;
+
 	/** Prints date, goals, power and money in the top-left until the real HUD exists. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Debug")
 	bool bShowDebugOnScreen = true;
@@ -734,6 +770,33 @@ private:
 	void UpdateVisual(const FWindwardBuilding& B);
 
 	TMap<FIntPoint, TWeakObjectPtr<AActor>> RoadVisuals;
+
+	struct FSmokePuff
+	{
+		FVector Pos = FVector::ZeroVector;
+		FVector Vel = FVector::ZeroVector;
+		float Age = 0.0f;
+		float Life = 4.0f;
+		float Size = 1.0f;
+		bool bSteam = false;
+	};
+	TArray<FSmokePuff> Puffs;
+	struct FBuildPop
+	{
+		TWeakObjectPtr<AActor> Actor;
+		float Time = 0.0f;
+	};
+	TArray<FBuildPop> Pops;
+	int32 LastSpinWind = -1;
+	void UpdateSmoke(float DeltaTime);
+	void UpdatePops(float DeltaTime);
+	void UpdateTurbineSpin();
+
+	UPROPERTY()
+	TObjectPtr<class UInstancedStaticMeshComponent> SmokeISM;
+
+	UPROPERTY()
+	TObjectPtr<class UInstancedStaticMeshComponent> SteamISM;
 	bool bRoadGridDirty = true;
 
 	UPROPERTY()

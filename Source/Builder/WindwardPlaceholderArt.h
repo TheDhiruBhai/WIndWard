@@ -23,6 +23,10 @@ namespace WindwardPlaceholderArt
 	/** Component tag on the parts tinted by the building's state. */
 	extern const FName BodyTag;
 
+	/** Scene components marking where chimney smoke / cooling-tower steam leaves the model. */
+	extern const FName SmokeTag;
+	extern const FName SteamTag;
+
 	/** The colour a "Body" part was built with (to restore it after a state tint). */
 	bool GetBodyColor(const class UActorComponent* Component, FLinearColor& OutColor);
 

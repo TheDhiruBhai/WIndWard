@@ -90,6 +90,36 @@ void AWindwardHUD::PushToast(const FString& Text, FLinearColor Color, const FStr
 	}
 }
 
+void AWindwardHUD::AddWorldText(FVector WorldLocation, const FString& Text, FLinearColor Color)
+{
+	FWorldText T;
+	T.Location = WorldLocation;
+	T.Text = Text;
+	T.Color = Color;
+	T.Time = GetWorld() ? GetWorld()->GetRealTimeSeconds() : 0.0;
+	WorldTexts.Add(T);
+}
+
+void AWindwardHUD::DrawWorldTexts(float S)
+{
+	const double Now = GetWorld()->GetRealTimeSeconds();
+	WorldTexts.RemoveAll([Now](const FWorldText& T) { return Now - T.Time > 2.2; });
+	UFont* Font = GEngine->GetSmallFont();
+	for (const FWorldText& T : WorldTexts)
+	{
+		FVector2D P;
+		if (!PlayerOwner || !PlayerOwner->ProjectWorldLocationToScreen(T.Location, P))
+		{
+			continue;
+		}
+		const float Age = static_cast<float>(Now - T.Time);
+		const float Alpha = FMath::Clamp(FMath::Min(Age * 6.0f, (2.2f - Age) * 2.0f), 0.0f, 1.0f);
+		const float Rise = 70.0f * S * FMath::Sqrt(Age / 2.2f);
+		DrawLabel(T.Text, P.X + 1.5f * S, P.Y - Rise + 1.5f * S, FLinearColor(0, 0, 0, Alpha * 0.7f), Font, 1.5f * S, true);
+		DrawLabel(T.Text, P.X, P.Y - Rise, FLinearColor(T.Color.R, T.Color.G, T.Color.B, Alpha), Font, 1.5f * S, true);
+	}
+}
+
 bool AWindwardHUD::HandleClick(const FVector2D& ScreenPos)
 {
 	if (!bShowUI)
@@ -231,6 +261,7 @@ void AWindwardHUD::DrawHUD()
 		return;
 	}
 
+	DrawWorldTexts(S);
 	DrawTopBar(S);
 	DrawToolbar(S);
 	DrawToasts(S);

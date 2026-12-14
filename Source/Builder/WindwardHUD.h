@@ -66,6 +66,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Windward|UI")
 	void ToggleUI() { bShowUI = !bShowUI; }
 
+	/** Text that floats up from a point in the world and fades (placement feedback: cost, kW, people). */
+	UFUNCTION(BlueprintCallable, Category = "Windward|UI")
+	void AddWorldText(FVector WorldLocation, const FString& Text, FLinearColor Color);
+
 	/** Called by the controller on left click. Returns true if the click hit the UI (and was handled). */
 	bool HandleClick(const FVector2D& ScreenPos);
 
@@ -78,6 +82,16 @@ private:
 		FBox2D Rect;
 		TFunction<void()> OnClick;
 	};
+	struct FWorldText
+	{
+		FVector Location;
+		FString Text;
+		FLinearColor Color;
+		double Time = 0.0;
+	};
+	TArray<FWorldText> WorldTexts;
+	void DrawWorldTexts(float S);
+
 	struct FToast
 	{
 		FString Speaker;

@@ -411,7 +411,27 @@ void ACityPlayerController::HandleLeftClick()
 				ShowMessage(Reason.ToString());
 				return;
 			}
-			Simulation->PlaceBuilding(SelectedBuilding, Origin, bRotated, true, true);
+			if (Simulation->PlaceBuilding(SelectedBuilding, Origin, bRotated, true, true) != INDEX_NONE)
+			{
+				const FIntPoint Size = bRotated ? FIntPoint(SelectedBuilding->Footprint.Y, SelectedBuilding->Footprint.X) : SelectedBuilding->Footprint;
+				const FLinearColor Gold(1.0f, 0.82f, 0.35f), Green(0.45f, 0.95f, 0.55f), Blue(0.55f, 0.8f, 1.0f);
+				if (SelectedBuilding->Cost > 0)
+				{
+					FloatText(Origin, Size, 1.6f, FString::Printf(TEXT("-%d coins"), SelectedBuilding->Cost), Gold);
+				}
+				if (SelectedBuilding->MaxOutputKW > 0.0f)
+				{
+					FloatText(Origin, Size, 2.4f, FString::Printf(TEXT("+%.0f kW clean"), SelectedBuilding->MaxOutputKW), Green);
+				}
+				if (SelectedBuilding->Residents > 0)
+				{
+					FloatText(Origin, Size, 2.4f, FString::Printf(TEXT("+%d people"), SelectedBuilding->Residents), Blue);
+				}
+				if (SelectedBuilding->Role == EWindwardRole::Park)
+				{
+					FloatText(Origin, Size, 2.4f, TEXT("+ happiness nearby"), Green);
+				}
+			}
 			return;
 		}
 		if (GridManager->IsCellValidAndFree(ClickedCell))
@@ -499,7 +519,11 @@ void ACityPlayerController::HandleLeftClick()
 				CancelRoadDrag();
 				return;
 			}
-			Simulation->AddRoadCells(OverlappedCells, true, false);
+			const int32 Built = Simulation->AddRoadCells(OverlappedCells, true, false);
+			if (Built > 0)
+			{
+				FloatText(EndCell, FIntPoint(1, 1), 0.6f, FString::Printf(TEXT("-%d coins"), Built * Simulation->RoadCostPerCell), FLinearColor(1.0f, 0.82f, 0.35f));
+			}
 
 			// The simulation owns one mesh per road cell (so roads can be bulldozed); the drag preview goes away.
 			if (RoadPreviewActor)
@@ -711,7 +735,12 @@ void ACityPlayerController::HandleAreaClick(const FIntPoint& ClickedCell)
 			if (!Removed.Contains(B.Id))
 			{
 				Removed.Add(B.Id);
-				if (!Simulation->RemoveBuilding(B.Id))
+				const int32 Refund = B.bPlayerBuilt && B.Data ? B.Data->Cost / 2 : 0;
+				if (Simulation->RemoveBuilding(B.Id))
+				{
+					FloatText(B.Origin, B.Size, 1.2f, Refund > 0 ? FString::Printf(TEXT("Removed  +%d coins"), Refund) : FString(TEXT("Removed")), FLinearColor(1.0f, 0.55f, 0.45f));
+				}
+				else
 				{
 					ShowMessage(TEXT("Town buildings and the coal plant can't be bulldozed. Close coal from its actions instead."));
 				}
@@ -746,6 +775,27 @@ FIntPoint ACityPlayerController::ConstrainRoadEnd(const FIntPoint& Start, const 
 	}
 	const FIntPoint Delta = End - Start;
 	return FMath::Abs(Delta.X) >= FMath::Abs(Delta.Y) ? FIntPoint(End.X, Start.Y) : FIntPoint(Start.X, End.Y);
+}
+
+void ACityPlayerController::FloatText(const FIntPoint& Cell, const FIntPoint& Size, float Height, const FString& Text, const FLinearColor& Color) const
+{
+	AWindwardHUD* Hud = Cast<AWindwardHUD>(GetHUD());
+	if (!Hud || !GridManager)
+	{
+		return;
+	}
+	const float Tile = GridManager->TileSize;
+	const FVector Center = GridManager->GridToWorld(Cell) + FVector((Size.X - 1) * Tile * 0.5f, (Size.Y - 1) * Tile * 0.5f, Height * Tile);
+	Hud->AddWorldText(Center, Text, Color);
+}
+
+void ACityPlayerController::WindwardSkip(int32 Months)
+{
+	if (Simulation)
+	{
+		Simulation->AdvanceHours(FMath::Clamp(Months, 1, 60) * Simulation->DaysPerMonth * 24);
+		ShowMessage(FString::Printf(TEXT("Skipped %d month%s."), Months, Months == 1 ? TEXT("") : TEXT("s")), FColor::White);
+	}
 }
 
 void ACityPlayerController::ToggleGameUI()
@@ -833,9 +883,15 @@ void ACityPlayerController::UpdatePlumePreview()
 		PlumePreviewActor->SetRootComponent(PlumeISM);
 		PlumeISM->RegisterComponent();
 		PlumePreviewActor->AddInstanceComponent(PlumeISM);
-		if (GhostBuildingMaterial)
+		// Flat material: the ghost material isn't flagged for instanced meshes.
+		UMaterialInterface* PlumeMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/CityBuilder/Materials/M_WW_Flat.M_WW_Flat"));
+		if (!PlumeMat)
 		{
-			if (UMaterialInstanceDynamic* MID = PlumeISM->CreateAndSetMaterialInstanceDynamicFromMaterial(0, GhostBuildingMaterial))
+			PlumeMat = GhostBuildingMaterial;
+		}
+		if (PlumeMat)
+		{
+			if (UMaterialInstanceDynamic* MID = PlumeISM->CreateAndSetMaterialInstanceDynamicFromMaterial(0, PlumeMat))
 			{
 				MID->SetVectorParameterValue(TEXT("Color"), PlumePreviewColor);
 			}

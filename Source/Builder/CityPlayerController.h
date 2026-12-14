@@ -143,6 +143,10 @@ public:
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
 	bool bPlacementOk = false;
 
+	/** Console: jumps the simulation forward (WindwardSkip 6 = six months). For growing a town on camera. */
+	UFUNCTION(Exec)
+	void WindwardSkip(int32 Months = 1);
+
 	/** H: hides or shows the game UI (for clean recordings). */
 	UFUNCTION(BlueprintCallable, Category = "Windward")
 	void ToggleGameUI();
@@ -164,6 +168,7 @@ private:
 	void HandleAreaClick(const FIntPoint& ClickedCell);
 	void ShowMessage(const FString& Text, const FColor& Color = FColor(255, 150, 120)) const;
 	bool IsAreaMode() const;
+	void FloatText(const FIntPoint& Cell, const FIntPoint& Size, float Height, const FString& Text, const FLinearColor& Color) const;
 	/** Where the selected building goes for a cursor cell: snapped flush to the nearest road when the road-driven grid is on. */
 	void ResolveBuildingPlacement(const FIntPoint& Cursor, FIntPoint& OutOrigin, bool& bOutRotated) const;
 	/** Keeps roads straight on the grid (along X or Y) when the simulation runs. */

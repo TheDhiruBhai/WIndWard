@@ -13,6 +13,8 @@
 namespace WindwardPlaceholderArt
 {
 	const FName BodyTag(TEXT("Body"));
+	const FName SmokeTag(TEXT("SmokeEmitter"));
+	const FName SteamTag(TEXT("SteamEmitter"));
 	const FString ColorTagPrefix(TEXT("WWColor_"));
 
 	bool GetBodyColor(const UActorComponent* Component, FLinearColor& OutColor)
@@ -114,6 +116,17 @@ namespace WindwardPlaceholderArt
 				const float Side = Depth / FMath::Sqrt(2.0f);
 				Part(CubeMesh, FVector(X, Y, TopOfWalls), FVector(Side, Width, Side), C, FRotator(45.0f, 0.0f, 0.0f));
 			}
+			/** Invisible point the simulation emits smoke or steam from. */
+			void Marker(const FName& Tag, float X, float Y, float Z)
+			{
+				USceneComponent* M = NewObject<USceneComponent>(Actor);
+				M->SetupAttachment(Root);
+				M->SetMobility(EComponentMobility::Movable);
+				M->SetRelativeLocation(FVector(X, Y, Z) * T);
+				M->ComponentTags.Add(Tag);
+				M->RegisterComponent();
+				Actor->AddInstanceComponent(M);
+			}
 			void Tree(float X, float Y, float Scale, FRandomStream& Rand)
 			{
 				Cyl(X, Y, 0.0f, 0.06f * Scale, 0.25f * Scale, Trunk);
@@ -167,6 +180,7 @@ namespace WindwardPlaceholderArt
 			}
 			B.Box(L * 0.43f, -W * 0.2f, 0, 0.02f, 0.4f, 0.32f, DarkConcrete);                     // roller door
 			B.Cyl(-L * 0.3f, W * 0.3f, H, 0.12f, 0.55f, DarkConcrete);                             // chimney
+			B.Marker(SmokeTag, -L * 0.3f, W * 0.3f, H + 0.6f);
 		}
 
 		void BuildFactory(FBuilder& B, float L, float W, const FLinearColor& Body)
@@ -178,6 +192,8 @@ namespace WindwardPlaceholderArt
 			B.Cyl(-L * 0.25f, -W * 0.25f, H, 0.2f, 1.4f, DarkConcrete);                           // chimneys
 			B.Cyl(-L * 0.25f, W * 0.05f, H, 0.2f, 1.1f, DarkConcrete);
 			B.Cyl(-L * 0.25f, -W * 0.25f, H + 1.3f, 0.21f, 0.1f, Srgb(0xC0, 0x39, 0x2B));
+			B.Marker(SmokeTag, -L * 0.25f, -W * 0.25f, H + 1.45f);
+			B.Marker(SmokeTag, -L * 0.25f, W * 0.05f, H + 1.15f);
 			for (int32 i = 0; i < 2; ++i)                                                           // storage tanks
 			{
 				B.Cyl(L * 0.2f, -W * 0.1f + i * 0.45f * -1.0f, H * 0.0f, 0.35f, 0.5f, Concrete);
@@ -271,10 +287,12 @@ namespace WindwardPlaceholderArt
 				const float X = -L * 0.2f + i * L * 0.35f;
 				B.Cyl(X, Y, 0.03f, 1.3f, 1.6f, Concrete, true);
 				B.Cyl(X, Y, 1.63f, 1.2f, 0.12f, Shade(Concrete, 0.85f));
+				B.Marker(SteamTag, X, Y, 1.8f);
 			}
 			B.Cyl(-L * 0.25f, -W * 0.3f, 0.03f, 0.3f, 3.2f, Concrete, true);                    // chimney
 			B.Cyl(-L * 0.25f, -W * 0.3f, 2.9f, 0.32f, 0.15f, Srgb(0xC0, 0x39, 0x2B));
 			B.Cyl(-L * 0.25f, -W * 0.3f, 3.1f, 0.32f, 0.1f, Srgb(0xC0, 0x39, 0x2B));
+			B.Marker(SmokeTag, -L * 0.25f, -W * 0.3f, 3.25f);
 			B.Ball(L * 0.32f, W * 0.3f, 0.0f, 1.0f, 0.4f, Srgb(0x1E, 0x1C, 0x1C));               // coal pile
 			B.Ball(L * 0.38f, W * 0.05f, 0.0f, 0.7f, 0.28f, Srgb(0x1E, 0x1C, 0x1C));
 		}
