@@ -120,6 +120,16 @@ struct FWindwardBuilding
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
 	TArray<FWindwardHappinessFactor> HappinessFactors;
 
+	/** 0-1. Buildings do nothing (no power, jobs, homes, smoke) until construction reaches 1. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	float BuildProgress = 1.0f;
+
+	/** In-game hours this building takes to build. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	float BuildHours = 0.0f;
+
+	bool IsBuilt() const { return BuildProgress >= 1.0f; }
+
 	/** Which way the building's front faces (degrees; 0 = +X). Chosen so the front faces a road. */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
 	float FacingYaw = 0.0f;
@@ -528,6 +538,51 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Road Grid")
 	TObjectPtr<UMaterialInterface> RoadGridMaterial;
 
+	// ================= Construction, links between goals, milestones =================
+
+	/** Construction time: this many in-game hours per footprint cell (min 12). 0 = build instantly. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Construction", meta = (ClampMin = "0"))
+	float ConstructionHoursPerCell = 10.0f;
+
+	/** SDG 9 -> 11: happiness lost per % of jobs missing below the jobs target. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Happiness", meta = (ClampMin = "0"))
+	float UnemploymentHappinessFactor = 0.3f;
+
+	/** SDG 7 -> 11: happiness bonus at 100% clean power (scaled by last month's clean share). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Happiness", meta = (ClampMin = "0"))
+	int32 CleanEnergyPrideBonus = 8;
+
+	/** SDG 13 -> 11: happiness lost once this share of the carbon budget is used. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Happiness", meta = (ClampMin = "0", ClampMax = "1"))
+	float ClimateWorryAtBudgetShare = 0.6f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Happiness", meta = (ClampMin = "0"))
+	int32 ClimateWorryPenalty = 6;
+
+	/** Families leave homes this unhappy (chance each month). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Happiness")
+	float MoveOutBelowHappiness = 25.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Happiness", meta = (ClampMin = "0", ClampMax = "1"))
+	float MoveOutChance = 0.3f;
+
+	/** Above this town happiness, empty run-down homes may get new families (chance each month). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Happiness")
+	float MoveInAboveHappiness = 60.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Happiness", meta = (ClampMin = "0", ClampMax = "1"))
+	float MoveInChance = 0.25f;
+
+	/** Current milestone (the next thing to aim for) and its reward. Returns false once all are done. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Milestones")
+	bool GetCurrentMilestone(FText& Title, FText& Hint, float& Progress, FString& ProgressText, int32& Reward, int32& Index, int32& Total) const;
+
+	UFUNCTION(BlueprintPure, Category = "Windward|Query")
+	void GetRoadCells(TArray<FIntPoint>& OutCells) const;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Windward|Citizens")
+	TObjectPtr<class UWindwardCitizensComponent> Citizens;
+
 	// ================= Visual effects =================
 
 	/** Chimneys smoke and cooling towers steam. The coal plant's smoke follows how much power coal supplies right now. */
@@ -809,6 +864,12 @@ private:
 	};
 	TArray<FBuildPop> Pops;
 	int32 LastSpinWind = -1;
+	int32 MilestoneIndex = 0;
+	/** False while the starting town is laid out (those buildings are already standing). */
+	bool bStartingTownPlaced = false;
+	void CheckMilestones();
+	void UpdateConstruction();
+	float MilestoneValue(int32 Index, float& Target) const;
 	EWindwardOverlay Overlay = EWindwardOverlay::None;
 	float OverlayRefreshTimer = 0.0f;
 	void RefreshOverlay();

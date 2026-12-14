@@ -13,6 +13,7 @@
 #include "Materials/MaterialInterface.h"
 #include "GameFramework/RotatingMovementComponent.h"
 #include "WindwardPlaceholderArt.h"
+#include "WindwardCitizens.h"
 
 #define LOCTEXT_NAMESPACE "Windward"
 
@@ -36,6 +37,7 @@ AWindwardSimulation::AWindwardSimulation()
 {
 	PrimaryActorTick.bCanEverTick = true;
 	RootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
+	Citizens = CreateDefaultSubobject<UWindwardCitizensComponent>(TEXT("Citizens"));
 
 #if WITH_EDITORONLY_DATA
 	// The simulation runs the whole city, so World Partition must never stream it out.
@@ -126,6 +128,7 @@ void AWindwardSimulation::BeginPlay()
 		GridManager->bDrawDebugGrid = false;
 	}
 	BuildStartingTown();
+	bStartingTownPlaced = true;
 	RebuildNetworks();
 	RecalculateEnvironment();
 
@@ -344,6 +347,11 @@ int32 AWindwardSimulation::PlaceBuilding(UWindwardBuildingData* Data, FIntPoint 
 	B.Origin = Origin;
 	B.Size = bRotated ? FIntPoint(Data->Footprint.Y, Data->Footprint.X) : Data->Footprint;
 	B.FacingYaw = ChooseFacingYaw(Origin, B.Size, bRotated);
+	if (bStartingTownPlaced && ConstructionHoursPerCell > 0.0f)
+	{
+		B.BuildHours = FMath::Max(12.0f, ConstructionHoursPerCell * B.Size.X * B.Size.Y);
+		B.BuildProgress = 0.0f;
+	}
 	B.bLivedIn = Data->Role != EWindwardRole::Home || bLivedIn;
 	B.bPlayerBuilt = bPlayerBuilt;
 
@@ -649,7 +657,7 @@ void AWindwardSimulation::StepHour()
 	{
 		FWindwardBuilding& B = Buildings[i];
 		B.bDark = false;
-		if (B.NetworkId == INDEX_NONE)
+		if (B.NetworkId == INDEX_NONE || !B.IsBuilt())
 		{
 			continue;
 		}
@@ -783,7 +791,9 @@ void AWindwardSimulation::StepHour()
 	Metrics.BatteryFill = BattCap > 0.0f ? BattStored / BattCap : -1.0f;
 
 	++TotalHours;
+	UpdateConstruction();
 	RefreshMetrics();
+	CheckMilestones();
 	OnHourPassed.Broadcast(Metrics);
 
 	if (TotalHours % HoursPerMonth() == 0)
@@ -814,7 +824,7 @@ void AWindwardSimulation::StepMonth()
 	float Costs = MonthCoalKWh / 1000.0f * FuelPrice;
 	for (const FWindwardBuilding& B : Buildings)
 	{
-		if (B.Data->MonthlyIncome > 0)
+		if (B.Data->MonthlyIncome > 0 && B.IsBuilt())
 		{
 			const float Lost = FMath::Min(1.0f, static_cast<float>(B.BlackoutHoursThisMonth) / HoursPerMonth());
 			Income += B.Data->MonthlyIncome * (1.0f - Lost);
@@ -843,6 +853,43 @@ void AWindwardSimulation::StepMonth()
 		Say(TEXT("Shop owner"), TEXT("The stalls are full again. People have work, and a reason to come out."), TEXT("MarketBusy"));
 	}
 	Metrics.Market = NewMarket;
+
+	// ----- People move: unhappy families leave, a happy town fills empty homes -----
+	{
+		int32 Left = 0, Arrived = 0;
+		for (FWindwardBuilding& B : Buildings)
+		{
+			if (!B.Data || B.Data->Role != EWindwardRole::Home || !B.IsBuilt())
+			{
+				continue;
+			}
+			if (B.bLivedIn && B.Happiness < MoveOutBelowHappiness && NextRandom() < MoveOutChance)
+			{
+				B.bLivedIn = false;
+				UpdateVisual(B);
+				++Left;
+			}
+			else if (!B.bLivedIn && B.bPlayerBuilt == false && Metrics.Happiness >= MoveInAboveHappiness && NextRandom() < MoveInChance)
+			{
+				B.bLivedIn = true;
+				UpdateVisual(B);
+				++Arrived;
+			}
+		}
+		if (Left > 0)
+		{
+			Say(TEXT("Neighbour"), TEXT("Another family packed up and left. Too much smoke, too few jobs."), NAME_None);
+		}
+		if (Arrived > 0)
+		{
+			Say(TEXT("Mayor"), TEXT("New families are moving into the empty houses. Word is getting around."), TEXT("FirstMoveIn"));
+		}
+		if (Left > 0 || Arrived > 0)
+		{
+			bNetworkDirty = true;
+			bEnvironmentDirty = true;
+		}
+	}
 
 	GrowZones();
 
@@ -1004,6 +1051,10 @@ void AWindwardSimulation::RecalculateEnvironment()
 	for (const FWindwardBuilding& B : Buildings)
 	{
 		const UWindwardBuildingData* D = B.Data;
+		if (!B.IsBuilt())
+		{
+			continue;
+		}
 		const bool bActive = D->Role != EWindwardRole::CoalPlant || B.bOpen;
 		if (bActive && D->Pollution > 0.0f)
 		{
@@ -1039,9 +1090,19 @@ void AWindwardSimulation::RecalculateEnvironment()
 	float HappySum = 0.0f;
 	int32 Homes = 0, Population = 0, Jobs = 0;
 	HomesInMarketRing = 0;
+	// Town-wide links between the goals (read from last month so they don't feed back within a month).
+	const int32 UnemploymentHit = -FMath::RoundToInt(FMath::Max(0.0f, JobsTarget - Metrics.JobsPercent) * UnemploymentHappinessFactor);
+	const int32 CleanPride = FMath::RoundToInt(CleanEnergyPrideBonus * FMath::Clamp(LastMonthCleanPercent / 100.0f, 0.0f, 1.0f));
+	const bool bClimateWorry = Metrics.CarbonBudgetTonnes > 0.0f && Metrics.CO2UsedTonnes / Metrics.CarbonBudgetTonnes >= ClimateWorryAtBudgetShare;
+
 	for (FWindwardBuilding& B : Buildings)
 	{
 		const UWindwardBuildingData* D = B.Data;
+		if (!B.IsBuilt())
+		{
+			B.HappinessFactors.Reset();
+			continue;
+		}
 		if (D->Role == EWindwardRole::Home)
 		{
 			B.HappinessFactors.Reset();
@@ -1068,6 +1129,9 @@ void AWindwardSimulation::RecalculateEnvironment()
 			Add(LOCTEXT("HPoll", "Pollution"), -FMath::RoundToInt(PollutionLayer.Get(I) * PollutionHappinessFactor));
 			Add(LOCTEXT("HNoise", "Noise"), -NoiseLayer.Get(I));
 			Add(LOCTEXT("HBlackout", "Blackout this month"), B.BlackoutHoursThisMonth > 0 ? -BlackoutPenalty : 0);
+			Add(LOCTEXT("HJobs", "Too few jobs in town"), UnemploymentHit);
+			Add(LOCTEXT("HClean", "Proud of clean power"), CleanPride);
+			Add(LOCTEXT("HClimate", "Worried: carbon budget running out"), bClimateWorry ? -ClimateWorryPenalty : 0);
 
 			int32 Total = 0;
 			for (const FWindwardHappinessFactor& F : B.HappinessFactors)
@@ -1507,6 +1571,10 @@ void AWindwardSimulation::PreviewPlumeOfBuilding(int32 BuildingId, TArray<FIntPo
 
 bool AWindwardSimulation::IsSource(const FWindwardBuilding& B) const
 {
+	if (!B.IsBuilt())
+	{
+		return false;
+	}
 	switch (B.Data->Role)
 	{
 	case EWindwardRole::Solar:
@@ -1520,6 +1588,10 @@ bool AWindwardSimulation::IsSource(const FWindwardBuilding& B) const
 
 float AWindwardSimulation::PowerUse(const FWindwardBuilding& B) const
 {
+	if (!B.IsBuilt())
+	{
+		return 0.0f;
+	}
 	if (B.Data->Role == EWindwardRole::Home)
 	{
 		return B.bLivedIn ? B.Data->PowerUseKW * (B.bInsulated ? InsulatedPowerMultiplier : 1.0f) : 0.0f;
@@ -1529,6 +1601,10 @@ float AWindwardSimulation::PowerUse(const FWindwardBuilding& B) const
 
 float AWindwardSimulation::OutputNow(const FWindwardBuilding& B, float SunFactor, float WindF) const
 {
+	if (!B.IsBuilt())
+	{
+		return 0.0f;
+	}
 	switch (B.Data->Role)
 	{
 	case EWindwardRole::Solar: return B.Data->MaxOutputKW * SunFactor;
@@ -1668,7 +1744,11 @@ void AWindwardSimulation::SpawnVisual(FWindwardBuilding& B)
 			{
 				LastSpinWind = -1;   // set the new turbine's speed on the next tick
 			}
-			if (BuildPopSeconds > 0.0f && HasActorBegunPlay())
+			if (!B.IsBuilt())
+			{
+				Model->SetActorScale3D(FVector(1.0f, 1.0f, 0.05f));
+			}
+			else if (BuildPopSeconds > 0.0f && bStartingTownPlaced)
 			{
 				Model->SetActorScale3D(FVector(1.0f, 1.0f, 0.02f));
 				Pops.Add({ Model, 0.0f });
@@ -2592,6 +2672,135 @@ void AWindwardSimulation::UpdateRooftopSolarVisual(const FWindwardBuilding& B)
 			}
 		}
 	}
+}
+
+// ============================================================ Construction and milestones
+
+void AWindwardSimulation::GetRoadCells(TArray<FIntPoint>& OutCells) const
+{
+	OutCells.Reset();
+	for (const TPair<FIntPoint, uint8>& R : RoadLayer.Cells)
+	{
+		if (R.Value)
+		{
+			OutCells.Add(R.Key);
+		}
+	}
+}
+
+void AWindwardSimulation::UpdateConstruction()
+{
+	for (FWindwardBuilding& B : Buildings)
+	{
+		if (B.IsBuilt())
+		{
+			continue;
+		}
+		B.BuildProgress = FMath::Min(1.0f, B.BuildProgress + 1.0f / FMath::Max(1.0f, B.BuildHours));
+		if (AActor* Visual = B.Visual.Get())
+		{
+			Visual->SetActorScale3D(FVector(1.0f, 1.0f, FMath::Max(0.05f, B.BuildProgress * 0.85f)));
+		}
+		if (B.IsBuilt())
+		{
+			// Open for business: switch on, then a little pop.
+			bNetworkDirty = true;
+			bEnvironmentDirty = true;
+			LastSpinWind = -1;
+			if (AActor* Visual = B.Visual.Get())
+			{
+				Pops.Add({ Visual, BuildPopSeconds * 0.4f });
+			}
+		}
+	}
+}
+
+float AWindwardSimulation::MilestoneValue(int32 Index, float& Target) const
+{
+	auto Count = [&](TFunctionRef<bool(const FWindwardBuilding&)> Pred)
+	{
+		int32 N = 0;
+		for (const FWindwardBuilding& B : Buildings)
+		{
+			N += (B.Data && B.IsBuilt() && Pred(B)) ? 1 : 0;
+		}
+		return static_cast<float>(N);
+	};
+	switch (Index)
+	{
+	case 0: Target = 1; return Count([](const FWindwardBuilding& B) { return B.bPlayerBuilt && B.Data->Role == EWindwardRole::Wind; });
+	case 1: Target = 2; return Count([](const FWindwardBuilding& B) { return B.bPlayerBuilt && B.Data->Role == EWindwardRole::Park; });
+	case 2: Target = 3; return Count([](const FWindwardBuilding& B) { return B.bRooftopSolar; });
+	case 3: Target = 25; return Metrics.CleanPowerPercent;
+	case 4: Target = 5; return Count([](const FWindwardBuilding& B) { return B.bInsulated; });
+	case 5: Target = 1; return Count([](const FWindwardBuilding& B) { return B.Data->Role == EWindwardRole::Battery; });
+	case 6: Target = 250; return static_cast<float>(Metrics.Population);
+	case 7: Target = CleanPowerTarget; return Metrics.CleanPowerPercent;
+	case 8: Target = 1; return Count([](const FWindwardBuilding& B) { return B.Data->Role == EWindwardRole::CoalPlant && !B.bOpen; });
+	case 9:
+	{
+		int32 G7, G9, G11, G13;
+		GetGoalStars(G7, G9, G11, G13);
+		Target = 12;
+		return static_cast<float>(G7 + G9 + G11 + G13);
+	}
+	default: Target = 1; return 0;
+	}
+}
+
+namespace
+{
+	struct FMilestoneText { const TCHAR* Title; const TCHAR* Hint; int32 Reward; const TCHAR* Unit; };
+	const FMilestoneText GMilestones[] = {
+		{ TEXT("Build your first wind turbine"), TEXT("SDG 7: pick a turbine in Build and place it beside a road."), 150, TEXT("") },
+		{ TEXT("Plant two parks"), TEXT("SDG 11: parks lift happiness and soak up smoke."), 60, TEXT("") },
+		{ TEXT("Fit rooftop solar on 3 homes"), TEXT("SDG 7: Select tool, click a home, Add rooftop solar."), 100, TEXT("") },
+		{ TEXT("Reach 25% clean power"), TEXT("SDG 7: more turbines and solar. Watch the power card."), 200, TEXT("%") },
+		{ TEXT("Insulate 5 homes"), TEXT("SDG 7 + 11: insulated homes use less power and are happier."), 100, TEXT("") },
+		{ TEXT("Build a community battery"), TEXT("SDG 7: store spare sun and wind for the night."), 200, TEXT("") },
+		{ TEXT("Grow to 250 people"), TEXT("SDG 11: zone homes along roads and keep people happy."), 250, TEXT(" people") },
+		{ TEXT("Reach the clean power target"), TEXT("SDG 7: enough clean power to carry the town most hours."), 400, TEXT("%") },
+		{ TEXT("Close the coal plant"), TEXT("SDG 13: Select tool, click the coal plant, Close it."), 600, TEXT("") },
+		{ TEXT("Three stars on every goal"), TEXT("All four SDGs at their targets at once."), 1000, TEXT(" stars") },
+	};
+}
+
+void AWindwardSimulation::CheckMilestones()
+{
+	const int32 Total = UE_ARRAY_COUNT(GMilestones);
+	while (MilestoneIndex < Total)
+	{
+		float Target = 1.0f;
+		const float Value = MilestoneValue(MilestoneIndex, Target);
+		if (Value < Target)
+		{
+			return;
+		}
+		const FMilestoneText& M = GMilestones[MilestoneIndex];
+		Metrics.Money += M.Reward;
+		OnMessage.Broadcast(FText::FromString(TEXT("Milestone reached")),
+			FText::FromString(FString::Printf(TEXT("%s   +%d coins"), M.Title, M.Reward)));
+		++MilestoneIndex;
+	}
+}
+
+bool AWindwardSimulation::GetCurrentMilestone(FText& Title, FText& Hint, float& Progress, FString& ProgressText, int32& Reward, int32& Index, int32& Total) const
+{
+	Total = UE_ARRAY_COUNT(GMilestones);
+	Index = MilestoneIndex;
+	if (MilestoneIndex >= Total)
+	{
+		return false;
+	}
+	const FMilestoneText& M = GMilestones[MilestoneIndex];
+	float Target = 1.0f;
+	const float Value = MilestoneValue(MilestoneIndex, Target);
+	Title = FText::FromString(M.Title);
+	Hint = FText::FromString(M.Hint);
+	Reward = M.Reward;
+	Progress = Target > 0.0f ? FMath::Clamp(Value / Target, 0.0f, 1.0f) : 0.0f;
+	ProgressText = FString::Printf(TEXT("%.0f / %.0f%s"), FMath::Min(Value, Target), Target, M.Unit);
+	return true;
 }
 
 #undef LOCTEXT_NAMESPACE

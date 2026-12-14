@@ -113,6 +113,19 @@ private:
 	void DrawInspectPanel(float S);
 	void DrawOverlayPanel(float S);
 	void DrawGoalsPanel(float S);
+	void DrawMilestonePanel(float S);
+	void DrawConstruction(float S);
+	void DrawMetricTooltip(float S);
+
+	UFUNCTION()
+	void HandleMonthPassed(const FWindwardMetrics& Metrics);
+
+	/** Top-bar cards this frame, for hover explanations. */
+	TArray<TPair<FBox2D, FString>> CardTips;
+	TSet<int32> UnderConstruction;
+	int32 LastMonthPopulation = -1;
+	float LastMonthHappiness = -1.0f;
+	float OverlayPanelBottom = 0.0f;
 	void DrawWrapped(const FString& Text, float X, float Y, float MaxW, const FLinearColor& Color, float Scale, float LineH);
 	void DrawCard(float X, float Y, float W, float H, const FString& Label, const FString& Value, const FLinearColor& ValueColor,
 		float Bar, const FLinearColor& BarColor, float Target, int32 Stars, float S);

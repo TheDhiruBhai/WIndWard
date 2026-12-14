@@ -58,12 +58,30 @@ bool AWindwardHUD::EnsureRefs()
 		bBoundEvents = true;
 		Simulation->OnMessage.AddDynamic(this, &AWindwardHUD::HandleSimMessage);
 		Simulation->OnGameEnded.AddDynamic(this, &AWindwardHUD::HandleGameEnded);
+		Simulation->OnMonthPassed.AddDynamic(this, &AWindwardHUD::HandleMonthPassed);
 		if (bReplaceDebugText)
 		{
 			Simulation->bShowDebugOnScreen = false;
 		}
 	}
 	return Simulation != nullptr;
+}
+
+void AWindwardHUD::HandleMonthPassed(const FWindwardMetrics& M)
+{
+	FString Report = FString::Printf(TEXT("%s coins"), *FString::Printf(TEXT("%+d"), M.LastMonthNet));
+	if (LastMonthPopulation >= 0)
+	{
+		const int32 DP = M.Population - LastMonthPopulation;
+		Report += FString::Printf(TEXT("   %+d people"), DP);
+		Report += FString::Printf(TEXT("   happiness %.0f (%+.0f)"), M.Happiness, M.Happiness - LastMonthHappiness);
+	}
+	Report += FString::Printf(TEXT("   clean power %.0f%%"), M.CleanPowerPercent);
+	static const TCHAR* Months[] = { TEXT("Jan"), TEXT("Feb"), TEXT("Mar"), TEXT("Apr"), TEXT("May"), TEXT("Jun"), TEXT("Jul"), TEXT("Aug"), TEXT("Sep"), TEXT("Oct"), TEXT("Nov"), TEXT("Dec") };
+	const int32 Prev = (M.Month + 10) % 12;
+	PushToast(Report, M.LastMonthNet >= 0 ? FLinearColor(0.4f, 0.86f, 0.52f) : FLinearColor(0.97f, 0.42f, 0.36f), FString::Printf(TEXT("%s report"), Months[Prev]));
+	LastMonthPopulation = M.Population;
+	LastMonthHappiness = M.Happiness;
 }
 
 void AWindwardHUD::HandleSimMessage(const FText& Speaker, const FText& Message)
@@ -255,7 +273,7 @@ void AWindwardHUD::DrawHUD()
 	DeltaSeconds = LastDrawTime > 0.0 ? static_cast<float>(Now - LastDrawTime) : 0.0f;
 	LastDrawTime = Now;
 
-	const float S = UIScale > 0.0f ? UIScale : FMath::Max(0.6f, Canvas->SizeY / 1080.0f);
+	const float S = UIScale > 0.0f ? UIScale : FMath::Max(0.7f, Canvas->SizeY / 1080.0f) * 1.08f;
 	if (!bShowUI)
 	{
 		return;
@@ -269,13 +287,16 @@ void AWindwardHUD::DrawHUD()
 	{
 		DrawWindDial(S);
 	}
+	DrawConstruction(S);
 	DrawOverlayPanel(S);
+	DrawMilestonePanel(S);
 	DrawInspectPanel(S);
 	DrawHoverCard(S);
 	if (bShowGoalsPanel)
 	{
 		DrawGoalsPanel(S);
 	}
+	DrawMetricTooltip(S);
 
 	if (!EndBanner.IsEmpty())
 	{
@@ -311,32 +332,39 @@ void AWindwardHUD::DrawTopBar(float S)
 	X += 215.0f * S;
 
 	const float CW = 150.0f * S, CH = 56.0f * S, CY = 7.0f * S, Gap = 8.0f * S;
+	CardTips.Reset();
+	auto Tip = [&](float TX, float TW, const FString& Text) { CardTips.Add(TPair<FBox2D, FString>(FBox2D(FVector2D(TX, CY), FVector2D(TX + TW, CY + CH)), Text)); };
 
 	const int32 Money = FMath::RoundToInt(Roll(TEXT("Money"), static_cast<float>(M.Money)));
 	DrawCard(X, CY, CW, CH, FString::Printf(TEXT("MONEY   %+d/mo"), M.LastMonthNet), Thousands(Money),
 		M.Money >= 0 ? ColText : ColBad, -1.0f, ColText, 0.0f, -1, S);
+	Tip(X, CW, TEXT("Money. Income: taxes from employed workers, industry, a busy market. Costs: coal fuel (rises every year) and upkeep of what you built. Blackouts cut income."));
 	X += CW + Gap;
 
 	const int32 People = FMath::RoundToInt(Roll(TEXT("People"), static_cast<float>(M.Population)));
 	DrawCard(X, CY, CW, CH, TEXT("PEOPLE"), Thousands(People), ColText, -1.0f, ColText, 0.0f, -1, S);
+	Tip(X, CW, TEXT("People. Homes grow in zones when the town is happy and has jobs. Families leave very unhappy homes; a happy town fills empty ones."));
 	X += CW + Gap;
 
 	const float Happy = Roll(TEXT("Happy"), M.Happiness);
 	DrawCard(X, CY, CW, CH, TEXT("SDG 11  HAPPINESS"), FString::Printf(TEXT("%.0f"), Happy), Grade(Happy, Simulation->HappinessTarget),
 		Happy / 100.0f, Grade(Happy, Simulation->HappinessTarget), Simulation->HappinessTarget / 100.0f, G11, S);
 	AddButton(X, CY, CW, CH, [this]() { bShowGoalsPanel = !bShowGoalsPanel; });
+	Tip(X, CW, TEXT("SDG 11 Happiness. Up: parks, a busy market, insulation, pride in clean power. Down: smoke, noise, blackouts, too few jobs, a carbon budget running out."));
 	X += CW + Gap;
 
 	const float Clean = Roll(TEXT("Clean"), M.CleanPowerPercent);
 	DrawCard(X, CY, CW, CH, TEXT("SDG 7  CLEAN POWER"), FString::Printf(TEXT("%.0f%%"), Clean), Grade(Clean, Simulation->CleanPowerTarget),
 		Clean / 100.0f, Grade(Clean, Simulation->CleanPowerTarget), Simulation->CleanPowerTarget / 100.0f, G7, S);
 	AddButton(X, CY, CW, CH, [this]() { bShowGoalsPanel = !bShowGoalsPanel; });
+	Tip(X, CW, TEXT("SDG 7 Clean power: share of this month's power from sun, wind and batteries. Raises happiness, cuts coal fuel costs and CO2."));
 	X += CW + Gap;
 
 	const float Jobs = Roll(TEXT("Jobs"), M.JobsPercent);
 	DrawCard(X, CY, CW, CH, TEXT("SDG 9  JOBS"), FString::Printf(TEXT("%.0f%%"), Jobs), Grade(Jobs, Simulation->JobsTarget),
 		Jobs / 100.0f, Grade(Jobs, Simulation->JobsTarget), Simulation->JobsTarget / 100.0f, G9, S);
 	AddButton(X, CY, CW, CH, [this]() { bShowGoalsPanel = !bShowGoalsPanel; });
+	Tip(X, CW, TEXT("SDG 9 Jobs: share of workers with a job. Industry zones grow when jobs run short. Unemployment lowers happiness and tax income."));
 	X += CW + Gap;
 
 	const float Used = Roll(TEXT("CO2"), M.CO2UsedTonnes);
@@ -347,11 +375,13 @@ void AWindwardHUD::DrawTopBar(float S)
 		FString::Printf(TEXT("%s / %s t"), *Thousands(FMath::RoundToInt(Used)), *Thousands(FMath::RoundToInt(M.CarbonBudgetTonnes))),
 		CO2Color, UsedFrac, CO2Color, 0.0f, G13, S);
 	AddButton(X, CY, CW + 30.0f * S, CH, [this]() { bShowGoalsPanel = !bShowGoalsPanel; });
+	Tip(X, CW + 30.0f * S, TEXT("SDG 13 Carbon budget: CO2 released since 2025 against the town's budget. Coal hours spend it; new turbines and panels cost a little to build. Past 60% people start to worry."));
 	X += CW + 30.0f * S + Gap;
 
 	// Power mix right now: stacked bar of where this hour's power comes from.
 	const float Demand = Roll(TEXT("Demand"), M.DemandKW);
 	const float PW = CW + 30.0f * S;
+	Tip(X, PW, TEXT("Power right now. Bar: green sun and wind, blue batteries, grey coal, red shortfall (blackout). Batteries fill from spare clean power."));
 	DrawCard(X, CY, PW, CH, TEXT("POWER NOW"), FString::Printf(TEXT("%s kW"), *Thousands(FMath::RoundToInt(Demand))),
 		M.ShortfallKW > 0.5f ? ColBad : ColText, -1.0f, ColText, 0.0f, -1, S);
 	{
@@ -554,35 +584,35 @@ void AWindwardHUD::DrawHoverCard(float S)
 
 void AWindwardHUD::DrawToasts(float S)
 {
+	// Top centre, under the top bar, newest first. Long lines wrap onto a second line.
 	const double Now = GetWorld()->GetRealTimeSeconds();
 	Toasts.RemoveAll([Now](const FToast& T) { return Now - T.Time > 7.0; });
 	UFont* Small = GEngine->GetSmallFont();
-	const float W = 420.0f * S;
-	float Y = Canvas->SizeY - 250.0f * S;
+	const float W = 560.0f * S;
+	const float X = (Canvas->SizeX - W) * 0.5f;
+	float Y = 70.0f * S + 10.0f * S;
 	for (int32 i = Toasts.Num() - 1; i >= 0; --i)
 	{
 		const FToast& T = Toasts[i];
 		const float Age = static_cast<float>(Now - T.Time);
 		const float Alpha = FMath::Clamp(FMath::Min(Age * 4.0f, 7.0f - Age), 0.0f, 1.0f);
 		const bool bSpeaker = !T.Speaker.IsEmpty();
-		const float H = (bSpeaker ? 46.0f : 30.0f) * S;
-		Y -= H + 6.0f * S;
+		float TW = 0.0f, TH = 0.0f;
+		GetTextSize(T.Text, TW, TH, Small, S);
+		const int32 Lines = TW > W - 30.0f * S ? 2 : 1;
+		const float H = (bSpeaker ? 26.0f : 10.0f) * S + Lines * 18.0f * S + 6.0f * S;
 		FLinearColor Panel = PanelColor;
 		Panel.A *= Alpha;
-		DrawRect(Panel, 16.0f * S, Y, W, H);
-		DrawRect(FLinearColor(T.Color.R, T.Color.G, T.Color.B, Alpha), 16.0f * S, Y, 3.0f * S, H);
+		DrawRect(Panel, X, Y, W, H);
+		DrawRect(FLinearColor(T.Color.R, T.Color.G, T.Color.B, Alpha), X, Y, 4.0f * S, H);
 		float TY = Y + 7.0f * S;
 		if (bSpeaker)
 		{
-			DrawLabel(T.Speaker, 28.0f * S, TY, FLinearColor(AccentColor.R, AccentColor.G, AccentColor.B, Alpha), Small, 0.9f * S);
-			TY += 17.0f * S;
+			DrawLabel(T.Speaker, X + 14.0f * S, TY, FLinearColor(AccentColor.R, AccentColor.G, AccentColor.B, Alpha), Small, 0.95f * S);
+			TY += 19.0f * S;
 		}
-		FString Text = T.Text;
-		if (Text.Len() > 70)
-		{
-			Text = Text.Left(67) + TEXT("...");
-		}
-		DrawLabel(Text, 28.0f * S, TY, FLinearColor(ColText.R, ColText.G, ColText.B, Alpha), Small, 0.95f * S);
+		DrawWrapped(T.Text, X + 14.0f * S, TY, W - 28.0f * S, FLinearColor(ColText.R, ColText.G, ColText.B, Alpha), 1.0f * S, 18.0f * S);
+		Y += H + 6.0f * S;
 	}
 }
 
@@ -880,6 +910,7 @@ void AWindwardHUD::DrawOverlayPanel(float S)
 			Y += 20.0f * S;
 		}
 	}
+	OverlayPanelBottom = Y + 14.0f * S;
 }
 
 void AWindwardHUD::DrawGoalsPanel(float S)
@@ -951,5 +982,95 @@ void AWindwardHUD::DrawGoalsPanel(float S)
 			TY += 36.0f * S;
 		}
 		X += CW + Gap;
+	}
+}
+
+// ============================================================ Milestones, construction, metric help
+
+void AWindwardHUD::DrawMilestonePanel(float S)
+{
+	FText Title, Hint;
+	float Progress = 0.0f;
+	FString ProgressText;
+	int32 Reward = 0, Index = 0, Total = 0;
+	UFont* Small = GEngine->GetSmallFont();
+	const float X = 16.0f * S, W = 270.0f * S;
+	const float Y = FMath::Max(OverlayPanelBottom, 300.0f * S);
+	if (!Simulation->GetCurrentMilestone(Title, Hint, Progress, ProgressText, Reward, Index, Total))
+	{
+		DrawPanel(X - 8.0f * S, Y, W, 40.0f * S, PanelColor);
+		DrawLabel(TEXT("All milestones complete!"), X, Y + 10.0f * S, ColGood, Small, 1.1f * S);
+		return;
+	}
+	const float H = 128.0f * S;
+	DrawPanel(X - 8.0f * S, Y, W, H, PanelColor);
+	DrawRect(FLinearColor(1.0f, 0.82f, 0.3f, 1.0f), X - 8.0f * S, Y, 4.0f * S, H);
+	DrawLabel(FString::Printf(TEXT("MILESTONE %d OF %d"), Index + 1, Total), X + 4.0f * S, Y + 8.0f * S, ColMuted, Small, 0.9f * S);
+	DrawLabel(FString::Printf(TEXT("+%d coins"), Reward), X + W - 90.0f * S, Y + 8.0f * S, FLinearColor(1.0f, 0.82f, 0.3f, 1.0f), Small, 0.95f * S);
+	DrawWrapped(Title.ToString(), X + 4.0f * S, Y + 26.0f * S, W - 24.0f * S, ColText, 1.2f * S, 19.0f * S);
+	DrawWrapped(Hint.ToString(), X + 4.0f * S, Y + 66.0f * S, W - 24.0f * S, ColMuted, 0.88f * S, 14.0f * S);
+	const float BX = X + 4.0f * S, BY = Y + H - 18.0f * S, BW = W - 24.0f * S - 80.0f * S;
+	DrawRect(ColTrack, BX, BY, BW, 6.0f * S);
+	DrawRect(FLinearColor(1.0f, 0.82f, 0.3f, 1.0f), BX, BY, BW * Progress, 6.0f * S);
+	DrawLabel(ProgressText, BX + BW + 8.0f * S, BY - 6.0f * S, ColText, Small, 0.9f * S);
+}
+
+void AWindwardHUD::DrawConstruction(float S)
+{
+	if (!GridManager)
+	{
+		return;
+	}
+	UFont* Small = GEngine->GetSmallFont();
+	const float Tile = GridManager->TileSize;
+	TSet<int32> Now;
+	for (const FWindwardBuilding& B : Simulation->GetAllBuildings())
+	{
+		const FVector Center = GridManager->GridToWorld(B.Origin) + FVector((B.Size.X - 1) * Tile * 0.5f, (B.Size.Y - 1) * Tile * 0.5f, Tile * 0.9f);
+		if (B.IsBuilt())
+		{
+			if (UnderConstruction.Contains(B.Id) && B.Data)
+			{
+				AddWorldText(Center, FString::Printf(TEXT("%s built!"), *B.Data->DisplayName.ToString()), ColGood);
+			}
+			continue;
+		}
+		Now.Add(B.Id);
+		FVector2D P;
+		if (!PlayerOwner || !PlayerOwner->ProjectWorldLocationToScreen(Center, P))
+		{
+			continue;
+		}
+		const float W = 90.0f * S, H = 8.0f * S;
+		DrawRect(FLinearColor(0, 0, 0, 0.55f), P.X - W * 0.5f - 2.0f, P.Y - 2.0f, W + 4.0f, H + 4.0f);
+		DrawRect(FLinearColor(1.0f, 0.72f, 0.2f, 1.0f), P.X - W * 0.5f, P.Y, W * B.BuildProgress, H);
+		DrawLabel(FString::Printf(TEXT("Building %.0f%%"), B.BuildProgress * 100.0f), P.X, P.Y - 18.0f * S, ColText, Small, 0.9f * S, true);
+	}
+	UnderConstruction = MoveTemp(Now);
+}
+
+void AWindwardHUD::DrawMetricTooltip(float S)
+{
+	float MX = 0.0f, MY = 0.0f;
+	if (!PlayerOwner || !PlayerOwner->GetMousePosition(MX, MY))
+	{
+		return;
+	}
+	for (const TPair<FBox2D, FString>& T : CardTips)
+	{
+		if (!T.Key.IsInside(FVector2D(MX, MY)))
+		{
+			continue;
+		}
+		const float W = 340.0f * S;
+		const float X = FMath::Clamp(T.Key.Min.X, 8.0f, Canvas->SizeX - W - 8.0f);
+		const float Y = T.Key.Max.Y + 8.0f * S;
+		// Measure the wrapped height roughly: ~48 characters a line.
+		const int32 Lines = FMath::Max(1, T.Value.Len() / 48 + 1);
+		const float H = 16.0f * S + Lines * 16.0f * S;
+		DrawRect(FLinearColor(0.02f, 0.04f, 0.05f, 0.95f), X, Y, W, H);
+		DrawRect(AccentColor, X, Y, W, 2.0f * S);
+		DrawWrapped(T.Value, X + 10.0f * S, Y + 8.0f * S, W - 20.0f * S, ColText, 0.92f * S, 16.0f * S);
+		break;
 	}
 }
