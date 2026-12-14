@@ -216,7 +216,7 @@ void AWindwardHUD::DrawCard(float X, float Y, float W, float H, const FString& L
 	DrawLabel(Value, X + 10.0f * S, Y + 20.0f * S, ValueColor, Small, 1.6f * S);
 	if (Stars >= 0)
 	{
-		DrawStars(X + W - 40.0f * S, Y + 10.0f * S, Stars, S);
+		DrawStars(X + W - 42.0f * S, Y + 28.0f * S, Stars, S);
 	}
 	if (Bar >= 0.0f)
 	{
@@ -269,7 +269,13 @@ void AWindwardHUD::DrawHUD()
 	{
 		DrawWindDial(S);
 	}
+	DrawOverlayPanel(S);
+	DrawInspectPanel(S);
 	DrawHoverCard(S);
+	if (bShowGoalsPanel)
+	{
+		DrawGoalsPanel(S);
+	}
 
 	if (!EndBanner.IsEmpty())
 	{
@@ -316,27 +322,31 @@ void AWindwardHUD::DrawTopBar(float S)
 	X += CW + Gap;
 
 	const float Happy = Roll(TEXT("Happy"), M.Happiness);
-	DrawCard(X, CY, CW, CH, TEXT("HAPPINESS"), FString::Printf(TEXT("%.0f"), Happy), Grade(Happy, Simulation->HappinessTarget),
+	DrawCard(X, CY, CW, CH, TEXT("SDG 11  HAPPINESS"), FString::Printf(TEXT("%.0f"), Happy), Grade(Happy, Simulation->HappinessTarget),
 		Happy / 100.0f, Grade(Happy, Simulation->HappinessTarget), Simulation->HappinessTarget / 100.0f, G11, S);
+	AddButton(X, CY, CW, CH, [this]() { bShowGoalsPanel = !bShowGoalsPanel; });
 	X += CW + Gap;
 
 	const float Clean = Roll(TEXT("Clean"), M.CleanPowerPercent);
-	DrawCard(X, CY, CW, CH, TEXT("CLEAN POWER"), FString::Printf(TEXT("%.0f%%"), Clean), Grade(Clean, Simulation->CleanPowerTarget),
+	DrawCard(X, CY, CW, CH, TEXT("SDG 7  CLEAN POWER"), FString::Printf(TEXT("%.0f%%"), Clean), Grade(Clean, Simulation->CleanPowerTarget),
 		Clean / 100.0f, Grade(Clean, Simulation->CleanPowerTarget), Simulation->CleanPowerTarget / 100.0f, G7, S);
+	AddButton(X, CY, CW, CH, [this]() { bShowGoalsPanel = !bShowGoalsPanel; });
 	X += CW + Gap;
 
 	const float Jobs = Roll(TEXT("Jobs"), M.JobsPercent);
-	DrawCard(X, CY, CW, CH, TEXT("JOBS"), FString::Printf(TEXT("%.0f%%"), Jobs), Grade(Jobs, Simulation->JobsTarget),
+	DrawCard(X, CY, CW, CH, TEXT("SDG 9  JOBS"), FString::Printf(TEXT("%.0f%%"), Jobs), Grade(Jobs, Simulation->JobsTarget),
 		Jobs / 100.0f, Grade(Jobs, Simulation->JobsTarget), Simulation->JobsTarget / 100.0f, G9, S);
+	AddButton(X, CY, CW, CH, [this]() { bShowGoalsPanel = !bShowGoalsPanel; });
 	X += CW + Gap;
 
 	const float Used = Roll(TEXT("CO2"), M.CO2UsedTonnes);
 	const float Rate = Roll(TEXT("CO2Rate"), M.CO2RateTonnesPerYear);
 	const float UsedFrac = M.CarbonBudgetTonnes > 0.0f ? Used / M.CarbonBudgetTonnes : 0.0f;
 	const FLinearColor CO2Color = UsedFrac < 0.5f ? ColGood : UsedFrac < 0.8f ? ColWarn : ColBad;
-	DrawCard(X, CY, CW + 30.0f * S, CH, FString::Printf(TEXT("CO2   %s t/yr"), *Thousands(FMath::RoundToInt(Rate))),
+	DrawCard(X, CY, CW + 30.0f * S, CH, FString::Printf(TEXT("SDG 13  CO2  %s t/yr"), *Thousands(FMath::RoundToInt(Rate))),
 		FString::Printf(TEXT("%s / %s t"), *Thousands(FMath::RoundToInt(Used)), *Thousands(FMath::RoundToInt(M.CarbonBudgetTonnes))),
 		CO2Color, UsedFrac, CO2Color, 0.0f, G13, S);
+	AddButton(X, CY, CW + 30.0f * S, CH, [this]() { bShowGoalsPanel = !bShowGoalsPanel; });
 	X += CW + 30.0f * S + Gap;
 
 	// Power mix right now: stacked bar of where this hour's power comes from.
@@ -377,11 +387,11 @@ void AWindwardHUD::DrawToolbar(float S)
 
 	struct FTool { const TCHAR* Name; EPlacementMode Mode; };
 	const FTool Tools[] = {
-		{ TEXT("1  Build"), EPlacementMode::Building }, { TEXT("2  Road"), EPlacementMode::Road },
+		{ TEXT("0  Select"), EPlacementMode::Inspect }, { TEXT("1  Build"), EPlacementMode::Building }, { TEXT("2  Road"), EPlacementMode::Road },
 		{ TEXT("3  Power line"), EPlacementMode::PowerLine }, { TEXT("4  Homes"), EPlacementMode::ZoneHomes },
 		{ TEXT("5  Industry"), EPlacementMode::ZoneIndustry }, { TEXT("6  Bulldoze"), EPlacementMode::Bulldoze } };
 
-	const float BW = 112.0f * S, BH = 40.0f * S, Gap = 6.0f * S;
+	const float BW = 104.0f * S, BH = 40.0f * S, Gap = 6.0f * S;
 	const int32 NumTools = UE_ARRAY_COUNT(Tools);
 	const float RowW = NumTools * (BW + Gap) + 2.0f * (90.0f * S + Gap) + 14.0f * S;
 	float X = (Canvas->SizeX - RowW) * 0.5f;
@@ -404,6 +414,7 @@ void AWindwardHUD::DrawToolbar(float S)
 			case EPlacementMode::ZoneHomes: PC->SelectHomesZoneMode(); break;
 			case EPlacementMode::ZoneIndustry: PC->SelectIndustryZoneMode(); break;
 			case EPlacementMode::Bulldoze: PC->SelectBulldozeMode(); break;
+			case EPlacementMode::Inspect: PC->SelectInspectMode(); break;
 			}
 		});
 		X += BW + Gap;
@@ -472,6 +483,7 @@ void AWindwardHUD::DrawToolbar(float S)
 	case EPlacementMode::ZoneHomes: Status = TEXT("Homes zone: click two corners over road-side cells"); break;
 	case EPlacementMode::ZoneIndustry: Status = TEXT("Industry zone: click two corners over road-side cells"); break;
 	case EPlacementMode::Bulldoze: Status = TEXT("Bulldoze: click two corners (or one cell twice).   Esc cancels"); StatusColor = ColWarn; break;
+	case EPlacementMode::Inspect: Status = TEXT("Select: click a building to inspect it and upgrade it.   O info views,  G UN goals"); break;
 	}
 	float TW = 0.0f, TH = 0.0f;
 	GetTextSize(Status, TW, TH, Small, S);
@@ -629,5 +641,315 @@ void AWindwardHUD::DrawArrow(const FVector2D& Center, const FVector2D& Dir, floa
 	{
 		const FVector2D Side(Dir.X * FMath::Cos(Turn) - Dir.Y * FMath::Sin(Turn), Dir.X * FMath::Sin(Turn) + Dir.Y * FMath::Cos(Turn));
 		DrawLine(Tip.X, Tip.Y, Tip.X + Side.X * Head, Tip.Y + Side.Y * Head, Color, Thickness);
+	}
+}
+
+// ============================================================ Inspect panel, info views, UN goals
+
+void AWindwardHUD::DrawWrapped(const FString& Text, float X, float Y, float MaxW, const FLinearColor& Color, float Scale, float LineH)
+{
+	UFont* Font = GEngine->GetSmallFont();
+	TArray<FString> Words;
+	Text.ParseIntoArray(Words, TEXT(" "));
+	FString Line;
+	float LY = Y;
+	for (const FString& W : Words)
+	{
+		const FString Try = Line.IsEmpty() ? W : Line + TEXT(" ") + W;
+		float TW = 0.0f, TH = 0.0f;
+		GetTextSize(Try, TW, TH, Font, Scale);
+		if (TW > MaxW && !Line.IsEmpty())
+		{
+			DrawText(Line, Color, X, LY, Font, Scale);
+			LY += LineH;
+			Line = W;
+		}
+		else
+		{
+			Line = Try;
+		}
+	}
+	if (!Line.IsEmpty())
+	{
+		DrawText(Line, Color, X, LY, Font, Scale);
+	}
+}
+
+void AWindwardHUD::DrawInspectPanel(float S)
+{
+	ACityPlayerController* PC = Cast<ACityPlayerController>(PlayerOwner);
+	if (!PC || PC->SelectedBuildingId == INDEX_NONE)
+	{
+		return;
+	}
+	FWindwardBuilding B;
+	if (!Simulation->GetBuildingById(PC->SelectedBuildingId, B) || !B.Data)
+	{
+		return;
+	}
+	UFont* Small = GEngine->GetSmallFont();
+	const UWindwardBuildingData* D = B.Data;
+	const EWindwardRole R = D->Role;
+
+	TArray<TPair<FString, FLinearColor>> Lines;
+	auto Line = [&](const FString& T, const FLinearColor& C) { Lines.Add(TPair<FString, FLinearColor>(T, C)); };
+	if (R == EWindwardRole::Home)
+	{
+		if (!B.bLivedIn)
+		{
+			Line(TEXT("Run-down and empty. Repair it to bring a family back."), ColBad);
+		}
+		else
+		{
+			Line(FString::Printf(TEXT("Happiness %.0f   Residents %d"), B.Happiness, D->Residents), Grade(B.Happiness, Simulation->HappinessTarget));
+			TArray<FWindwardHappinessFactor> F = B.HappinessFactors;
+			F.Sort([](const FWindwardHappinessFactor& A, const FWindwardHappinessFactor& C) { return FMath::Abs(A.Amount) > FMath::Abs(C.Amount); });
+			for (int32 i = 0; i < FMath::Min(4, F.Num()); ++i)
+			{
+				Line(FString::Printf(TEXT("   %+d  %s"), F[i].Amount, *F[i].Reason.ToString()), F[i].Amount >= 0 ? ColGood : ColBad);
+			}
+			Line(FString::Printf(TEXT("Power use %.1f kW%s"), D->PowerUseKW * (B.bInsulated ? 0.7f : 1.0f), B.bInsulated ? TEXT("  (insulated)") : TEXT("")), ColText);
+			if (B.bRooftopSolar)
+			{
+				Line(TEXT("Rooftop solar fitted"), ColGood);
+			}
+		}
+	}
+	else if (R == EWindwardRole::Industry)
+	{
+		Line(FString::Printf(TEXT("Jobs %d   Power use %.0f kW"), D->Jobs, D->PowerUseKW), ColText);
+		Line(FString::Printf(TEXT("Smoke %.0f over %d cells downwind"), D->Pollution, D->PollutionRadius), D->Pollution > 0.0f ? ColWarn : ColMuted);
+	}
+	else if (R == EWindwardRole::Solar || R == EWindwardRole::Wind)
+	{
+		Line(FString::Printf(TEXT("Output now %.0f of %.0f kW"), Simulation->GetOutputNowKW(B.Id), D->MaxOutputKW), ColGood);
+		Line(FString::Printf(TEXT("CO2 avoided so far %.1f t"), B.CO2SavedTonnes), ColGood);
+		const float Payback = Simulation->GetCarbonPaybackDays(B.Id);
+		if (Payback > 0.0f)
+		{
+			Line(FString::Printf(TEXT("Pays back its build CO2 in about %.0f days"), Payback), ColMuted);
+		}
+	}
+	else if (R == EWindwardRole::Battery)
+	{
+		Line(FString::Printf(TEXT("Stored %.0f of %.0f kWh"), B.BatteryChargeKWh, D->BatteryCapacityKWh), ColText);
+	}
+	else if (R == EWindwardRole::CoalPlant)
+	{
+		Line(B.bOpen ? FString::Printf(TEXT("Burning coal: %.0f kW right now"), Simulation->GetOutputNowKW(B.Id)) : FString(TEXT("Closed. No smoke, no CO2.")), B.bOpen ? ColBad : ColGood);
+		Line(FString::Printf(TEXT("%.1f t CO2 per MWh"), D->CO2PerMWh), ColMuted);
+	}
+	if (D->PowerUseKW > 0.0f && R != EWindwardRole::CoalPlant)
+	{
+		Line(B.bDark ? FString(TEXT("Blackout right now")) : B.bConnectedToPower ? FString(TEXT("Connected to power")) : FString(TEXT("Not connected to power")),
+			B.bDark || !B.bConnectedToPower ? ColBad : ColMuted);
+	}
+
+	// Actions this building offers, each tied to a goal.
+	struct FAction { FString Label; TFunction<bool()> Run; FString Fail; };
+	TArray<FAction> Actions;
+	AWindwardSimulation* Sim = Simulation;
+	const int32 Id = B.Id;
+	if (R == EWindwardRole::Home && !B.bLivedIn)
+	{
+		Actions.Add({ FString::Printf(TEXT("Repair home   %d coins   (SDG 11)"), Sim->RepairCost), [Sim, Id]() { return Sim->RepairHome(Id); }, TEXT("Not enough money to repair.") });
+	}
+	if (R == EWindwardRole::Home && B.bLivedIn && !B.bInsulated)
+	{
+		Actions.Add({ FString::Printf(TEXT("Insulate   %d coins   (SDG 7, 11)"), Sim->InsulateCost), [Sim, Id]() { return Sim->InsulateHome(Id); }, TEXT("Not enough money to insulate.") });
+	}
+	if (R == EWindwardRole::Home && B.bLivedIn && !B.bRooftopSolar)
+	{
+		Actions.Add({ FString::Printf(TEXT("Add rooftop solar   %d coins   (SDG 7)"), Sim->RooftopSolarCost), [Sim, Id]() { return Sim->AddRooftopSolar(Id); }, TEXT("Not enough money for panels.") });
+	}
+	if (R == EWindwardRole::CoalPlant)
+	{
+		if (B.bOpen)
+		{
+			Actions.Add({ TEXT("Close the coal plant   (SDG 13)"), [Sim, Id]() { return Sim->SetCoalPlantOpen(Id, false); }, TEXT("Can't close it right now.") });
+		}
+		else
+		{
+			Actions.Add({ FString::Printf(TEXT("Reopen coal plant   %d coins"), Sim->ReopenCoalCost), [Sim, Id]() { return Sim->SetCoalPlantOpen(Id, true); }, TEXT("Not enough money to reopen.") });
+		}
+	}
+	if (D->bPlayerCanRemove && B.bPlayerBuilt)
+	{
+		Actions.Add({ FString::Printf(TEXT("Demolish   +%d coins back"), D->Cost / 2), [Sim, Id]() { return Sim->RemoveBuilding(Id); }, TEXT("Can't demolish this.") });
+	}
+
+	const float W = 330.0f * S;
+	const float LineH = 19.0f * S, BtnH = 32.0f * S;
+	const float H = 70.0f * S + Lines.Num() * LineH + (Actions.Num() > 0 ? 12.0f * S + Actions.Num() * (BtnH + 6.0f * S) : 0.0f) + 26.0f * S;
+	const float X = Canvas->SizeX - W - 16.0f * S;
+	const float Y = 70.0f * S + 165.0f * S;
+	DrawPanel(X, Y, W, H, PanelColor);
+	DrawRect(D->GetCategoryColor(), X, Y, W, 4.0f * S);
+	DrawLabel(D->DisplayName.ToString(), X + 14.0f * S, Y + 12.0f * S, ColText, Small, 1.35f * S);
+	// Close.
+	DrawLabel(TEXT("x"), X + W - 22.0f * S, Y + 10.0f * S, ColMuted, Small, 1.3f * S);
+	AddButton(X + W - 34.0f * S, Y + 4.0f * S, 30.0f * S, 30.0f * S, [PC]() { PC->ClearSelection(); });
+	DrawWrapped(D->Description.ToString(), X + 14.0f * S, Y + 38.0f * S, W - 28.0f * S, ColMuted, 0.9f * S, 15.0f * S);
+
+	float LY = Y + 70.0f * S;
+	for (const TPair<FString, FLinearColor>& L : Lines)
+	{
+		DrawLabel(L.Key, X + 14.0f * S, LY, L.Value, Small, 0.95f * S);
+		LY += LineH;
+	}
+	if (Actions.Num() > 0)
+	{
+		LY += 12.0f * S;
+	}
+	for (const FAction& A : Actions)
+	{
+		DrawRect(FLinearColor(AccentColor.R, AccentColor.G, AccentColor.B, 0.22f), X + 12.0f * S, LY, W - 24.0f * S, BtnH);
+		DrawRect(AccentColor, X + 12.0f * S, LY, 3.0f * S, BtnH);
+		DrawLabel(A.Label, X + 24.0f * S, LY + BtnH * 0.5f - 8.0f * S, ColText, Small, 1.0f * S);
+		const TFunction<bool()> Run = A.Run;
+		const FString Fail = A.Fail;
+		AddButton(X + 12.0f * S, LY, W - 24.0f * S, BtnH, [this, Run, Fail]()
+		{
+			if (!Run())
+			{
+				PushToast(Fail, ColBad);
+			}
+		});
+		LY += BtnH + 6.0f * S;
+	}
+}
+
+void AWindwardHUD::DrawOverlayPanel(float S)
+{
+	ACityPlayerController* PC = Cast<ACityPlayerController>(PlayerOwner);
+	if (!PC)
+	{
+		return;
+	}
+	UFont* Small = GEngine->GetSmallFont();
+	struct FView { const TCHAR* Name; EWindwardOverlay Mode; };
+	const FView Views[] = { { TEXT("Off"), EWindwardOverlay::None }, { TEXT("Pollution"), EWindwardOverlay::Pollution },
+		{ TEXT("Noise"), EWindwardOverlay::Noise }, { TEXT("Power"), EWindwardOverlay::Power }, { TEXT("Happiness"), EWindwardOverlay::Happiness } };
+
+	const EWindwardOverlay Current = Simulation->GetOverlay();
+	TArray<TPair<FString, FLinearColor>> Legend;
+	switch (Current)
+	{
+	case EWindwardOverlay::Pollution:
+		Legend = { { TEXT("Light smoke"), FLinearColor(0.55f, 0.50f, 0.20f) }, { TEXT("Heavy smoke"), FLinearColor(0.30f, 0.10f, 0.05f) }, { TEXT("Choking"), FLinearColor(0.15f, 0.04f, 0.04f) } };
+		break;
+	case EWindwardOverlay::Noise:
+		Legend = { { TEXT("Some noise"), FLinearColor(0.35f, 0.45f, 0.75f) }, { TEXT("Loud"), FLinearColor(0.75f, 0.12f, 0.55f) } };
+		break;
+	case EWindwardOverlay::Power:
+		Legend = { { TEXT("Clean source"), FLinearColor(0.15f, 0.55f, 1.0f) }, { TEXT("Powered"), FLinearColor(0.2f, 0.8f, 0.25f) },
+			{ TEXT("Rooftop solar"), FLinearColor(0.2f, 0.85f, 0.85f) }, { TEXT("Not connected"), FLinearColor(0.95f, 0.45f, 0.05f) },
+			{ TEXT("Blackout"), FLinearColor(0.9f, 0.08f, 0.06f) }, { TEXT("Coal"), FLinearColor(0.35f, 0.22f, 0.15f) } };
+		break;
+	case EWindwardOverlay::Happiness:
+		Legend = { { TEXT("Happy"), FLinearColor(0.15f, 0.8f, 0.25f) }, { TEXT("Getting by"), FLinearColor(0.95f, 0.8f, 0.1f) },
+			{ TEXT("Unhappy"), FLinearColor(0.9f, 0.1f, 0.08f) }, { TEXT("Empty"), FLinearColor(0.12f, 0.12f, 0.12f) } };
+		break;
+	default:
+		break;
+	}
+
+	const float X = 16.0f * S, BW = 150.0f * S, BH = 28.0f * S;
+	float Y = 70.0f * S + 16.0f * S;
+	const float H = 30.0f * S + UE_ARRAY_COUNT(Views) * (BH + 4.0f * S) + (Legend.Num() > 0 ? 10.0f * S + Legend.Num() * 20.0f * S : 0.0f) + 6.0f * S;
+	DrawPanel(X - 8.0f * S, Y - 8.0f * S, BW + 16.0f * S, H, PanelColor);
+	DrawLabel(TEXT("INFO VIEWS  (O)"), X, Y, ColMuted, Small, 0.95f * S);
+	Y += 24.0f * S;
+	for (const FView& V : Views)
+	{
+		const bool bOn = Current == V.Mode;
+		DrawRect(bOn ? AccentColor * FLinearColor(1, 1, 1, 0.9f) : FLinearColor(1, 1, 1, 0.06f), X, Y, BW, BH);
+		DrawLabel(V.Name, X + 10.0f * S, Y + BH * 0.5f - 8.0f * S, bOn ? FLinearColor(0.03f, 0.08f, 0.09f, 1.0f) : ColText, Small, S);
+		AWindwardSimulation* Sim = Simulation;
+		const EWindwardOverlay Mode = V.Mode;
+		AddButton(X, Y, BW, BH, [Sim, Mode]() { Sim->SetOverlay(Mode); });
+		Y += BH + 4.0f * S;
+	}
+	if (Legend.Num() > 0)
+	{
+		Y += 10.0f * S;
+		for (const TPair<FString, FLinearColor>& L : Legend)
+		{
+			DrawRect(L.Value, X, Y + 2.0f * S, 14.0f * S, 14.0f * S);
+			DrawLabel(L.Key, X + 22.0f * S, Y, ColText, Small, 0.95f * S);
+			Y += 20.0f * S;
+		}
+	}
+}
+
+void AWindwardHUD::DrawGoalsPanel(float S)
+{
+	const FWindwardMetrics M = Simulation->GetMetrics();
+	int32 G7 = 0, G9 = 0, G11 = 0, G13 = 0;
+	Simulation->GetGoalStars(G7, G9, G11, G13);
+	UFont* Small = GEngine->GetSmallFont();
+
+	struct FGoal
+	{
+		const TCHAR* Number; const TCHAR* Title; FLinearColor Color; FString Value; float Progress; float Target; int32 Stars; TArray<FString> Tips;
+	};
+	const float UsedFrac = M.CarbonBudgetTonnes > 0.0f ? M.CO2UsedTonnes / M.CarbonBudgetTonnes : 0.0f;
+	const TArray<FGoal> Goals = {
+		{ TEXT("7"), TEXT("Affordable and Clean Energy"), FLinearColor::FromSRGBColor(FColor(0xFC, 0xC3, 0x0B)),
+			FString::Printf(TEXT("Clean power %.0f%%  (target %.0f%%)"), M.CleanPowerPercent, Simulation->CleanPowerTarget),
+			M.CleanPowerPercent / 100.0f, Simulation->CleanPowerTarget / 100.0f, G7,
+			{ TEXT("Build wind turbines and solar beside roads."), TEXT("Batteries store spare sun and wind for the night."), TEXT("Add rooftop solar to homes with the Select tool.") } },
+		{ TEXT("9"), TEXT("Industry, Innovation and Infrastructure"), FLinearColor::FromSRGBColor(FColor(0xFD, 0x69, 0x25)),
+			FString::Printf(TEXT("Jobs %.0f%%  (%d of %d workers)"), M.JobsPercent, M.Employed, M.Workers),
+			M.JobsPercent / 100.0f, Simulation->JobsTarget / 100.0f, G9,
+			{ TEXT("Zone industry along roads so workshops grow."), TEXT("Industry needs power and a road to open."), TEXT("Keep a few jobs spare for every new family.") } },
+		{ TEXT("11"), TEXT("Sustainable Cities and Communities"), FLinearColor::FromSRGBColor(FColor(0xFD, 0x9D, 0x24)),
+			FString::Printf(TEXT("Happiness %.0f  (target %.0f)   %d people"), M.Happiness, Simulation->HappinessTarget, M.Population),
+			M.Happiness / 100.0f, Simulation->HappinessTarget / 100.0f, G11,
+			{ TEXT("Parks lift happiness and soak up smoke."), TEXT("Keep factories and coal smoke away from homes."), TEXT("Repair run-down homes and insulate them.") } },
+		{ TEXT("13"), TEXT("Climate Action"), FLinearColor::FromSRGBColor(FColor(0x3F, 0x7E, 0x44)),
+			FString::Printf(TEXT("CO2 %.0f of %.0f t budget  (%.0f t a year now)"), M.CO2UsedTonnes, M.CarbonBudgetTonnes, M.CO2RateTonnesPerYear),
+			1.0f - UsedFrac, 0.0f, G13,
+			{ TEXT("Every hour on coal spends the carbon budget."), TEXT("Close the coal plant once clean power can carry the town."), TEXT("New turbines and panels pay back their build CO2.") } },
+	};
+
+	const float CW = 280.0f * S, CH = 300.0f * S, Gap = 12.0f * S;
+	const float PW = Goals.Num() * CW + (Goals.Num() - 1) * Gap + 32.0f * S;
+	const float PH = CH + 70.0f * S;
+	const float PX = (Canvas->SizeX - PW) * 0.5f, PY = FMath::Max(80.0f * S, (Canvas->SizeY - PH) * 0.42f);
+	DrawPanel(PX, PY, PW, PH, FLinearColor(PanelColor.R, PanelColor.G, PanelColor.B, 0.95f));
+	DrawLabel(TEXT("UN SUSTAINABLE DEVELOPMENT GOALS"), PX + 16.0f * S, PY + 14.0f * S, ColText, Small, 1.4f * S);
+	DrawLabel(TEXT("x"), PX + PW - 26.0f * S, PY + 12.0f * S, ColMuted, Small, 1.4f * S);
+	AddButton(PX + PW - 40.0f * S, PY + 6.0f * S, 34.0f * S, 34.0f * S, [this]() { bShowGoalsPanel = false; });
+
+	float X = PX + 16.0f * S;
+	const float Y = PY + 52.0f * S;
+	for (const FGoal& G : Goals)
+	{
+		DrawRect(FLinearColor(1, 1, 1, 0.05f), X, Y, CW, CH);
+		DrawRect(G.Color, X, Y, CW, 70.0f * S);
+		DrawLabel(G.Number, X + 12.0f * S, Y + 8.0f * S, FLinearColor::White, Small, 3.0f * S);
+		DrawWrapped(G.Title, X + 70.0f * S, Y + 12.0f * S, CW - 82.0f * S, FLinearColor::White, 1.05f * S, 17.0f * S);
+		DrawStars(X + 12.0f * S, Y + 84.0f * S, G.Stars, S * 1.4f);
+		DrawLabel(FString::Printf(TEXT("%d of 3 stars"), G.Stars), X + 70.0f * S, Y + 81.0f * S, ColMuted, Small, 0.9f * S);
+		DrawWrapped(G.Value, X + 12.0f * S, Y + 104.0f * S, CW - 24.0f * S, ColText, 0.95f * S, 16.0f * S);
+
+		const float BX = X + 12.0f * S, BY = Y + 146.0f * S, BW = CW - 24.0f * S, BH = 6.0f * S;
+		DrawRect(ColTrack, BX, BY, BW, BH);
+		DrawRect(G.Color, BX, BY, BW * FMath::Clamp(G.Progress, 0.0f, 1.0f), BH);
+		if (G.Target > 0.0f)
+		{
+			DrawRect(ColText, BX + BW * FMath::Clamp(G.Target, 0.0f, 1.0f) - 1.0f, BY - 3.0f * S, 2.0f, BH + 6.0f * S);
+		}
+
+		DrawLabel(TEXT("HOW TO IMPROVE"), X + 12.0f * S, Y + 166.0f * S, ColMuted, Small, 0.85f * S);
+		float TY = Y + 186.0f * S;
+		for (const FString& Tip : G.Tips)
+		{
+			DrawRect(G.Color, X + 12.0f * S, TY + 6.0f * S, 5.0f * S, 5.0f * S);
+			DrawWrapped(Tip, X + 24.0f * S, TY, CW - 36.0f * S, ColText, 0.9f * S, 15.0f * S);
+			TY += 36.0f * S;
+		}
+		X += CW + Gap;
 	}
 }

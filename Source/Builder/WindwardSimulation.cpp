@@ -243,6 +243,15 @@ void AWindwardSimulation::Tick(float DeltaTime)
 		RebuildRoadGrid();
 	}
 	UpdateSmoke(DeltaTime);
+	if (Overlay != EWindwardOverlay::None)
+	{
+		OverlayRefreshTimer -= DeltaTime;
+		if (OverlayRefreshTimer <= 0.0f)
+		{
+			OverlayRefreshTimer = 0.5f;
+			RefreshOverlay();
+		}
+	}
 	UpdatePops(DeltaTime);
 	UpdateTurbineSpin();
 
@@ -571,6 +580,8 @@ bool AWindwardSimulation::AddRooftopSolar(int32 BuildingId)
 	}
 	B->bRooftopSolar = true;
 	bNetworkDirty = true;
+	UpdateVisual(*B);
+	Say(TEXT("Electrician"), TEXT("Panels are up. On a sunny day that roof runs the house and then some."), TEXT("FirstRooftop"));
 	return true;
 }
 
@@ -1739,22 +1750,37 @@ void AWindwardSimulation::UpdateVisual(const FWindwardBuilding& B)
 	const bool bGreyedOut = (B.Data->Role == EWindwardRole::Home && !B.bLivedIn) || (B.Data->Role == EWindwardRole::CoalPlant && !B.bOpen);
 	const FLinearColor Grey(0.35f, 0.33f, 0.31f);
 
-	// Low-poly placeholder: tint the "Body" parts grey, or give them back their own colour.
+	UpdateRooftopSolarVisual(B);
+	const bool bOverlayTint = Overlay == EWindwardOverlay::Power || Overlay == EWindwardOverlay::Happiness;
+
+	// Low-poly placeholder: every part remembers its own colour. Body parts go grey when run-down / closed;
+	// info views recolour the whole model (details a shade darker) and the colours come back when the view is off.
 	TArray<UStaticMeshComponent*> Parts;
 	Actor->GetComponents<UStaticMeshComponent>(Parts);
 	bool bHasBodyParts = false;
+	const FLinearColor OverlayColor = bOverlayTint ? GetOverlayColor(B) : FLinearColor::Black;
 	for (UStaticMeshComponent* Part : Parts)
 	{
-		if (!Part->ComponentHasTag(WindwardPlaceholderArt::BodyTag))
+		FLinearColor Own;
+		if (!WindwardPlaceholderArt::GetBodyColor(Part, Own))
 		{
 			continue;
 		}
-		bHasBodyParts = true;
-		FLinearColor Own = B.Data->GetCategoryColor();
-		WindwardPlaceholderArt::GetBodyColor(Part, Own);
+		const bool bBody = Part->ComponentHasTag(WindwardPlaceholderArt::BodyTag);
+		bHasBodyParts |= bBody;
+		FLinearColor Color = Own;
+		if (bOverlayTint)
+		{
+			Color = bBody ? OverlayColor : OverlayColor * 0.55f;
+			Color.A = 1.0f;
+		}
+		else if (bBody && bGreyedOut)
+		{
+			Color = Grey;
+		}
 		if (UMaterialInstanceDynamic* MID = Cast<UMaterialInstanceDynamic>(Part->GetMaterial(0)))
 		{
-			MID->SetVectorParameterValue(TEXT("Color"), bGreyedOut ? Grey : Own);
+			MID->SetVectorParameterValue(TEXT("Color"), Color);
 		}
 	}
 	if (bHasBodyParts)
@@ -2046,7 +2072,7 @@ void AWindwardSimulation::RebuildRoadGrid()
 	RoadGridEmptyISM->ClearInstances();
 	RoadGridHomesISM->ClearInstances();
 	RoadGridIndustryISM->ClearInstances();
-	if (!bRoadDrivenGrid || !bShowRoadGrid)
+	if (!bRoadDrivenGrid || !bShowRoadGrid || Overlay == EWindwardOverlay::Pollution || Overlay == EWindwardOverlay::Noise)
 	{
 		return;
 	}
@@ -2357,6 +2383,213 @@ void AWindwardSimulation::UpdateTurbineSpin()
 		{
 			const float Base = B.Data->Footprint.X >= 2 ? 70.0f : 140.0f;
 			Spin->RotationRate = FRotator(0.0f, 0.0f, Base * Factor);
+		}
+	}
+}
+
+// ============================================================ Overlays
+
+void AWindwardSimulation::SetOverlay(EWindwardOverlay InOverlay)
+{
+	Overlay = InOverlay;
+	OverlayRefreshTimer = 0.0f;
+	bRoadGridDirty = true;   // the road grid hides under ground overlays
+	RefreshOverlay();
+}
+
+FLinearColor AWindwardSimulation::GetOverlayColor(const FWindwardBuilding& B) const
+{
+	const FLinearColor Neutral(0.32f, 0.32f, 0.33f);
+	if (!B.Data)
+	{
+		return Neutral;
+	}
+	if (Overlay == EWindwardOverlay::Power)
+	{
+		const EWindwardRole R = B.Data->Role;
+		if (R == EWindwardRole::Solar || R == EWindwardRole::Wind || R == EWindwardRole::Battery)
+		{
+			return FLinearColor(0.15f, 0.55f, 1.0f);      // clean source
+		}
+		if (R == EWindwardRole::CoalPlant)
+		{
+			return B.bOpen ? FLinearColor(0.35f, 0.22f, 0.15f) : Neutral;
+		}
+		if (PowerUse(B) <= 0.0f)
+		{
+			return Neutral;
+		}
+		if (B.bDark)
+		{
+			return FLinearColor(0.9f, 0.08f, 0.06f);     // blackout
+		}
+		if (!B.bConnectedToPower)
+		{
+			return FLinearColor(0.95f, 0.45f, 0.05f);    // not connected
+		}
+		return B.bRooftopSolar ? FLinearColor(0.2f, 0.85f, 0.85f) : FLinearColor(0.2f, 0.8f, 0.25f);
+	}
+	if (Overlay == EWindwardOverlay::Happiness)
+	{
+		if (B.Data->Role != EWindwardRole::Home)
+		{
+			return Neutral;
+		}
+		if (!B.bLivedIn)
+		{
+			return FLinearColor(0.12f, 0.12f, 0.12f);
+		}
+		const float H = FMath::Clamp(B.Happiness / 100.0f, 0.0f, 1.0f);
+		return H < 0.5f ? FMath::Lerp(FLinearColor(0.9f, 0.1f, 0.08f), FLinearColor(0.95f, 0.8f, 0.1f), H * 2.0f)
+			: FMath::Lerp(FLinearColor(0.95f, 0.8f, 0.1f), FLinearColor(0.15f, 0.8f, 0.25f), (H - 0.5f) * 2.0f);
+	}
+	return B.Data->GetCategoryColor();
+}
+
+void AWindwardSimulation::RefreshOverlay()
+{
+	for (const FWindwardBuilding& B : Buildings)
+	{
+		UpdateVisual(B);
+	}
+
+	if (!GridManager || !GetWorld())
+	{
+		return;
+	}
+	// Ground tiles in five colour steps (one instanced mesh per step).
+	static const FLinearColor PollutionSteps[5] = {
+		FLinearColor(0.55f, 0.50f, 0.20f), FLinearColor(0.55f, 0.35f, 0.10f), FLinearColor(0.45f, 0.20f, 0.06f), FLinearColor(0.30f, 0.10f, 0.05f), FLinearColor(0.15f, 0.04f, 0.04f) };
+	static const FLinearColor NoiseSteps[5] = {
+		FLinearColor(0.35f, 0.45f, 0.75f), FLinearColor(0.45f, 0.30f, 0.75f), FLinearColor(0.60f, 0.20f, 0.70f), FLinearColor(0.75f, 0.12f, 0.55f), FLinearColor(0.85f, 0.05f, 0.35f) };
+	if (OverlayISMs.Num() == 0)
+	{
+		UStaticMesh* Plane = LoadObject<UStaticMesh>(nullptr, GPlanePath);
+		for (int32 i = 0; i < 5; ++i)
+		{
+			UInstancedStaticMeshComponent* ISM = NewObject<UInstancedStaticMeshComponent>(this, *FString::Printf(TEXT("Overlay%d"), i));
+			ISM->SetupAttachment(RootComponent);
+			ISM->SetUsingAbsoluteLocation(true);
+			ISM->SetUsingAbsoluteRotation(true);
+			ISM->SetUsingAbsoluteScale(true);
+			ISM->SetMobility(EComponentMobility::Movable);
+			ISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			ISM->SetCastShadow(false);
+			ISM->SetStaticMesh(Plane);
+			ISM->RegisterComponent();
+			ISM->SetWorldTransform(FTransform::Identity);
+			OverlayISMs.Add(ISM);
+		}
+	}
+	const bool bPollution = Overlay == EWindwardOverlay::Pollution;
+	const bool bNoise = Overlay == EWindwardOverlay::Noise;
+	UMaterialInterface* Flat = LoadObject<UMaterialInterface>(nullptr, GSolidMaterialPath);
+	for (int32 i = 0; i < OverlayISMs.Num(); ++i)
+	{
+		OverlayISMs[i]->ClearInstances();
+		if ((bPollution || bNoise) && Flat)
+		{
+			UMaterialInstanceDynamic* MID = Cast<UMaterialInstanceDynamic>(OverlayISMs[i]->GetMaterial(0));
+			if (!MID)
+			{
+				MID = OverlayISMs[i]->CreateAndSetMaterialInstanceDynamicFromMaterial(0, Flat);
+			}
+			if (MID)
+			{
+				MID->SetVectorParameterValue(TEXT("Color"), bPollution ? PollutionSteps[i] : NoiseSteps[i]);
+			}
+		}
+	}
+	if (!bPollution && !bNoise)
+	{
+		return;
+	}
+
+	const float Tile = GridManager->TileSize;
+	const FVector Scale(Tile * 0.98f / 100.0f, Tile * 0.98f / 100.0f, 1.0f);
+	auto AddCell = [&](const FIntPoint& C, float Value, float Full)
+	{
+		const int32 Step = FMath::Clamp(static_cast<int32>(Value / Full * 5.0f), 0, 4);
+		OverlayISMs[Step]->AddInstance(FTransform(FRotator::ZeroRotator, GridManager->GridToWorld(C) + FVector(0, 0, 4.0f), Scale), true);
+	};
+	if (bPollution)
+	{
+		for (const TPair<FIntPoint, float>& P : PollutionLayer.Cells)
+		{
+			if (P.Value >= 3.0f) AddCell(P.Key, P.Value, 60.0f);
+		}
+	}
+	else
+	{
+		for (const TPair<FIntPoint, int32>& N : NoiseLayer.Cells)
+		{
+			if (N.Value >= 2) AddCell(N.Key, static_cast<float>(N.Value), 20.0f);
+		}
+	}
+}
+
+void AWindwardSimulation::UpdateRooftopSolarVisual(const FWindwardBuilding& B)
+{
+	AActor* Actor = B.Visual.Get();
+	if (!Actor || !B.bRooftopSolar || !GridManager)
+	{
+		return;
+	}
+	static const FName RoofSolarTag(TEXT("RoofSolar"));
+	TArray<UStaticMeshComponent*> Parts;
+	Actor->GetComponents<UStaticMeshComponent>(Parts);
+	float TopZ = Actor->GetActorLocation().Z;
+	for (UStaticMeshComponent* P : Parts)
+	{
+		if (P->ComponentHasTag(RoofSolarTag))
+		{
+			return;   // already there
+		}
+		if (P->ComponentHasTag(WindwardPlaceholderArt::BodyTag))
+		{
+			TopZ = FMath::Max(TopZ, P->Bounds.GetBox().Max.Z);
+		}
+	}
+	UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, GCubePath);
+	UMaterialInterface* Flat = LoadObject<UMaterialInterface>(nullptr, GSolidMaterialPath);
+	if (!Cube)
+	{
+		return;
+	}
+	const float Tile = GridManager->TileSize;
+	const bool bFlatRoof = B.Size.X * B.Size.Y >= 4;
+	// Houses: on the road-facing roof slope. Flat blocks: a row of tilted panels on the roof.
+	const int32 Count = bFlatRoof ? 3 : 1;
+	for (int32 i = 0; i < Count; ++i)
+	{
+		UStaticMeshComponent* Panel = NewObject<UStaticMeshComponent>(Actor);
+		Panel->SetupAttachment(Actor->GetRootComponent());
+		Panel->SetMobility(EComponentMobility::Movable);
+		Panel->SetStaticMesh(Cube);
+		Panel->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Panel->ComponentTags.Add(RoofSolarTag);
+		Panel->ComponentTags.Add(FName(*FString::Printf(TEXT("WWColor_%08X"), FLinearColor::FromSRGBColor(FColor(0x22, 0x44, 0xA8)).ToFColor(false).ToPackedARGB())));
+		const float LocalTop = (TopZ - Actor->GetActorLocation().Z) / Tile;
+		if (bFlatRoof)
+		{
+			Panel->SetRelativeLocation(FVector(0.0f, (i - 1) * 0.45f, LocalTop + 0.12f) * Tile);
+			Panel->SetRelativeRotation(FRotator(-25.0f, 0.0f, 0.0f));
+			Panel->SetRelativeScale3D(FVector(0.55f, 0.38f, 0.03f) * Tile / 100.0f);
+		}
+		else
+		{
+			Panel->SetRelativeLocation(FVector(0.2f, 0.0f, LocalTop + 0.17f) * Tile);
+			Panel->SetRelativeRotation(FRotator(-45.0f, 0.0f, 0.0f));
+			Panel->SetRelativeScale3D(FVector(0.38f, 0.55f, 0.025f) * Tile / 100.0f);
+		}
+		Panel->RegisterComponent();
+		Actor->AddInstanceComponent(Panel);
+		if (Flat)
+		{
+			if (UMaterialInstanceDynamic* MID = Panel->CreateAndSetMaterialInstanceDynamicFromMaterial(0, Flat))
+			{
+				MID->SetVectorParameterValue(TEXT("Color"), FLinearColor::FromSRGBColor(FColor(0x22, 0x44, 0xA8)));
+			}
 		}
 	}
 }

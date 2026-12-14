@@ -79,8 +79,9 @@ namespace WindwardPlaceholderArt
 				if (bBody)
 				{
 					C->ComponentTags.Add(BodyTag);
-					C->ComponentTags.Add(FName(*FString::Printf(TEXT("%s%08X"), *ColorTagPrefix, Color.ToFColor(false).ToPackedARGB())));
 				}
+				// Every part remembers its colour, so info views can recolour the model and put it back.
+				C->ComponentTags.Add(FName(*FString::Printf(TEXT("%s%08X"), *ColorTagPrefix, Color.ToFColor(false).ToPackedARGB())));
 				C->RegisterComponent();
 				Actor->AddInstanceComponent(C);
 				if (Mat)

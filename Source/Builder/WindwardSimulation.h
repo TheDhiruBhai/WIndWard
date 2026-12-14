@@ -15,6 +15,17 @@ enum class EWindwardZone : uint8
 	Industry
 };
 
+/** Info views, like a city builder's data overlays. */
+UENUM(BlueprintType)
+enum class EWindwardOverlay : uint8
+{
+	None,
+	Pollution,
+	Noise,
+	Power,
+	Happiness
+};
+
 UENUM(BlueprintType)
 enum class EWindwardWind : uint8
 {
@@ -553,6 +564,16 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Debug")
 	bool bShowDebugWindArrows = false;
 
+	/** Current info view. Pollution / Noise tint the ground; Power / Happiness recolour buildings. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Overlay")
+	void SetOverlay(EWindwardOverlay InOverlay);
+
+	UFUNCTION(BlueprintPure, Category = "Windward|Overlay")
+	EWindwardOverlay GetOverlay() const { return Overlay; }
+
+	/** Overlay colour for a building (Power / Happiness views). */
+	FLinearColor GetOverlayColor(const FWindwardBuilding& B) const;
+
 	/** Prints date, goals, power and money in the top-left until the real HUD exists. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Debug")
 	bool bShowDebugOnScreen = true;
@@ -788,6 +809,13 @@ private:
 	};
 	TArray<FBuildPop> Pops;
 	int32 LastSpinWind = -1;
+	EWindwardOverlay Overlay = EWindwardOverlay::None;
+	float OverlayRefreshTimer = 0.0f;
+	void RefreshOverlay();
+	void UpdateRooftopSolarVisual(const FWindwardBuilding& B);
+
+	UPROPERTY()
+	TArray<TObjectPtr<class UInstancedStaticMeshComponent>> OverlayISMs;
 	void UpdateSmoke(float DeltaTime);
 	void UpdatePops(float DeltaTime);
 	void UpdateTurbineSpin();

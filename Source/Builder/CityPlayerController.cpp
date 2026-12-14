@@ -1,6 +1,7 @@
 #include "CityPlayerController.h"
 
 #include "Components/InputComponent.h"
+#include "DrawDebugHelpers.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
@@ -86,6 +87,9 @@ void ACityPlayerController::SetupInputComponent()
 	InputComponent->BindKey(EKeys::SpaceBar, IE_Pressed, this, &ACityPlayerController::TogglePause);
 	InputComponent->BindKey(EKeys::T, IE_Pressed, this, &ACityPlayerController::CycleSpeed);
 	InputComponent->BindKey(EKeys::H, IE_Pressed, this, &ACityPlayerController::ToggleGameUI);
+	InputComponent->BindKey(EKeys::Zero, IE_Pressed, this, &ACityPlayerController::SelectInspectMode);
+	InputComponent->BindKey(EKeys::O, IE_Pressed, this, &ACityPlayerController::CycleOverlay);
+	InputComponent->BindKey(EKeys::G, IE_Pressed, this, &ACityPlayerController::ToggleGoalsPanel);
 }
 
 void ACityPlayerController::EnsureAssetsLoaded()
@@ -278,6 +282,23 @@ void ACityPlayerController::Tick(float DeltaTime)
 	}
 
 	UpdatePlumePreview();
+
+	// Outline the selected building.
+	if (Simulation && SelectedBuildingId != INDEX_NONE)
+	{
+		FWindwardBuilding Sel;
+		if (Simulation->GetBuildingById(SelectedBuildingId, Sel))
+		{
+			const float Tile = GridManager->TileSize;
+			const FVector Center = GridManager->GridToWorld(Sel.Origin) + FVector((Sel.Size.X - 1) * Tile * 0.5f, (Sel.Size.Y - 1) * Tile * 0.5f, 6.0f);
+			const FVector Extent(Sel.Size.X * Tile * 0.5f, Sel.Size.Y * Tile * 0.5f, 2.0f);
+			DrawDebugBox(GetWorld(), Center, Extent, FColor(92, 214, 184), false, -1.0f, 0, 8.0f);
+		}
+		else
+		{
+			SelectedBuildingId = INDEX_NONE;
+		}
+	}
 }
 
 void ACityPlayerController::UpdateBuildingPreview(const FVector& GroundLocation)
@@ -397,6 +418,13 @@ void ACityPlayerController::HandleLeftClick()
 	}
 
 	const FIntPoint ClickedCell = GridManager->WorldToGrid(ClickGroundLocation);
+
+	if (CurrentMode == EPlacementMode::Inspect)
+	{
+		FWindwardBuilding B;
+		SelectedBuildingId = (Simulation && Simulation->GetBuildingAt(ClickedCell, B)) ? B.Id : INDEX_NONE;
+		return;
+	}
 
 	if (CurrentMode == EPlacementMode::Building)
 	{
@@ -795,6 +823,34 @@ void ACityPlayerController::WindwardSkip(int32 Months)
 	{
 		Simulation->AdvanceHours(FMath::Clamp(Months, 1, 60) * Simulation->DaysPerMonth * 24);
 		ShowMessage(FString::Printf(TEXT("Skipped %d month%s."), Months, Months == 1 ? TEXT("") : TEXT("s")), FColor::White);
+	}
+}
+
+void ACityPlayerController::SelectInspectMode()
+{
+	CancelRoadDrag();
+	bIsDraggingArea = false;
+	CurrentMode = EPlacementMode::Inspect;
+	if (GhostBuildingActor)
+	{
+		GhostBuildingActor->SetActorHiddenInGame(true);
+	}
+}
+
+void ACityPlayerController::CycleOverlay()
+{
+	if (Simulation)
+	{
+		const uint8 Next = (static_cast<uint8>(Simulation->GetOverlay()) + 1) % 5;
+		Simulation->SetOverlay(static_cast<EWindwardOverlay>(Next));
+	}
+}
+
+void ACityPlayerController::ToggleGoalsPanel()
+{
+	if (AWindwardHUD* Hud = Cast<AWindwardHUD>(GetHUD()))
+	{
+		Hud->bShowGoalsPanel = !Hud->bShowGoalsPanel;
 	}
 }
 

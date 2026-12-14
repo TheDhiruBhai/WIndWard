@@ -26,6 +26,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|UI")
 	bool bShowUI = true;
 
+	/** The UN Sustainable Development Goals panel (G, or click a goal card). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|UI")
+	bool bShowGoalsPanel = false;
+
 	/** Hides the simulation's on-screen debug text while this UI is up. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|UI")
 	bool bReplaceDebugText = true;
@@ -106,6 +110,10 @@ private:
 	void DrawHoverCard(float S);
 	void DrawToasts(float S);
 	void DrawWindDial(float S);
+	void DrawInspectPanel(float S);
+	void DrawOverlayPanel(float S);
+	void DrawGoalsPanel(float S);
+	void DrawWrapped(const FString& Text, float X, float Y, float MaxW, const FLinearColor& Color, float Scale, float LineH);
 	void DrawCard(float X, float Y, float W, float H, const FString& Label, const FString& Value, const FLinearColor& ValueColor,
 		float Bar, const FLinearColor& BarColor, float Target, int32 Stars, float S);
 	void DrawPanel(float X, float Y, float W, float H, const FLinearColor& Color);

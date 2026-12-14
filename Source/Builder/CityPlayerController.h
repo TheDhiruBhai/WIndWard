@@ -20,7 +20,8 @@ enum class EPlacementMode : uint8
 	PowerLine    UMETA(DisplayName = "Power Line"),
 	ZoneHomes    UMETA(DisplayName = "Homes Zone"),
 	ZoneIndustry UMETA(DisplayName = "Industry Zone"),
-	Bulldoze     UMETA(DisplayName = "Bulldoze")
+	Bulldoze     UMETA(DisplayName = "Bulldoze"),
+	Inspect      UMETA(DisplayName = "Select / Inspect")
 };
 
 UCLASS(Blueprintable)
@@ -146,6 +147,25 @@ public:
 	/** Console: jumps the simulation forward (WindwardSkip 6 = six months). For growing a town on camera. */
 	UFUNCTION(Exec)
 	void WindwardSkip(int32 Months = 1);
+
+	/** Building picked with the Select tool (INDEX_NONE = none). The HUD shows its panel and actions. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	int32 SelectedBuildingId = INDEX_NONE;
+
+	/** 0 or the toolbar: click buildings to inspect them and act on them (insulate, rooftop solar, close coal). */
+	UFUNCTION(BlueprintCallable, Category = "Windward")
+	void SelectInspectMode();
+
+	UFUNCTION(BlueprintCallable, Category = "Windward")
+	void ClearSelection() { SelectedBuildingId = INDEX_NONE; }
+
+	/** O: cycles the info views (off, pollution, noise, power, happiness). */
+	UFUNCTION(Exec, BlueprintCallable, Category = "Windward")
+	void CycleOverlay();
+
+	/** G: shows or hides the UN goals panel. */
+	UFUNCTION(Exec, BlueprintCallable, Category = "Windward")
+	void ToggleGoalsPanel();
 
 	/** H: hides or shows the game UI (for clean recordings). */
 	UFUNCTION(BlueprintCallable, Category = "Windward")
