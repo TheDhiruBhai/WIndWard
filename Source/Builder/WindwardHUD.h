@@ -6,11 +6,16 @@
 
 class AGridManager;
 class AWindwardSimulation;
+class ACityPlayerController;
+class UFont;
 
 /**
- * Draws the Windward wind dial in the top-right corner: a white arrow for today's wind and a brown arrow
- * for where smoke drifts this month (longer = pushed harder). Arrows follow the camera, so they always
- * point the way the wind blows on screen. Set as the game mode's HUD class.
+ * The Windward game UI, drawn on the canvas (no widget assets needed):
+ * - top bar: date, speed, and metric cards (money, people, happiness, clean power, jobs, CO2 budget, power mix) with goal stars
+ * - bottom toolbar: clickable tools, the building palette (Build mode) and a placement status line
+ * - hover card for the building under the cursor, toasts for citizen messages and warnings
+ * - wind dial (top right): white = today's wind, brown = where smoke drifts this month
+ * H hides the whole UI for clean recordings. Set as the game mode's HUD class.
  */
 UCLASS(Blueprintable)
 class BUILDER_API AWindwardHUD : public AHUD
@@ -18,15 +23,32 @@ class BUILDER_API AWindwardHUD : public AHUD
 	GENERATED_BODY()
 
 public:
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|UI")
+	bool bShowUI = true;
+
+	/** Hides the simulation's on-screen debug text while this UI is up. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|UI")
+	bool bReplaceDebugText = true;
+
+	/** Scales the whole UI (1 = designed for 1080p). 0 = automatic from screen height. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|UI", meta = (ClampMin = "0"))
+	float UIScale = 0.0f;
+
+	/** How fast displayed numbers roll toward their real value (higher = snappier). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|UI", meta = (ClampMin = "0.1"))
+	float NumberRollSpeed = 4.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|UI")
+	FLinearColor PanelColor = FLinearColor(0.035f, 0.07f, 0.09f, 0.82f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|UI")
+	FLinearColor AccentColor = FLinearColor(0.36f, 0.84f, 0.72f, 1.0f);
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Wind Dial")
 	bool bShowWindDial = true;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Wind Dial", meta = (ClampMin = "16"))
-	float DialRadius = 44.0f;
-
-	/** Distance of the dial's centre from the top-right corner of the screen, in pixels. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Wind Dial")
-	FVector2D DialOffsetFromTopRight = FVector2D(84.0f, 84.0f);
+	float DialRadius = 40.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Wind Dial")
 	FLinearColor WindColor = FLinearColor(0.92f, 0.95f, 0.96f, 1.0f);
@@ -34,15 +56,70 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Wind Dial")
 	FLinearColor SmokeColor = FLinearColor(0.69f, 0.54f, 0.38f, 1.0f);
 
+	virtual void BeginPlay() override;
 	virtual void DrawHUD() override;
 
+	/** Shows a short message above the toolbar. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|UI")
+	void PushToast(const FString& Text, FLinearColor Color, const FString& Speaker = TEXT(""));
+
+	UFUNCTION(BlueprintCallable, Category = "Windward|UI")
+	void ToggleUI() { bShowUI = !bShowUI; }
+
+	/** Called by the controller on left click. Returns true if the click hit the UI (and was handled). */
+	bool HandleClick(const FVector2D& ScreenPos);
+
+	/** True if the point is over a UI panel (the world shouldn't react to the mouse there). */
+	bool IsOverUI(const FVector2D& ScreenPos) const;
+
 private:
+	struct FButton
+	{
+		FBox2D Rect;
+		TFunction<void()> OnClick;
+	};
+	struct FToast
+	{
+		FString Speaker;
+		FString Text;
+		FLinearColor Color;
+		double Time = 0.0;
+	};
+
+	bool EnsureRefs();
+	void DrawTopBar(float S);
+	void DrawToolbar(float S);
+	void DrawHoverCard(float S);
+	void DrawToasts(float S);
+	void DrawWindDial(float S);
+	void DrawCard(float X, float Y, float W, float H, const FString& Label, const FString& Value, const FLinearColor& ValueColor,
+		float Bar, const FLinearColor& BarColor, float Target, int32 Stars, float S);
+	void DrawPanel(float X, float Y, float W, float H, const FLinearColor& Color);
+	void DrawLabel(const FString& Text, float X, float Y, const FLinearColor& Color, UFont* Font, float Scale, bool bCentered = false);
+	void DrawStars(float X, float Y, int32 Stars, float S);
+	void AddButton(float X, float Y, float W, float H, TFunction<void()> OnClick);
+	float Roll(FName Key, float Target);
 	FVector2D ScreenDirection(float GridDegrees) const;
 	void DrawArrow(const FVector2D& Center, const FVector2D& Dir, float Length, const FLinearColor& Color, float Thickness);
+
+	UFUNCTION()
+	void HandleSimMessage(const FText& Speaker, const FText& Message);
+
+	UFUNCTION()
+	void HandleGameEnded(bool bWon, const FText& Reason);
 
 	UPROPERTY()
 	TObjectPtr<AWindwardSimulation> Simulation;
 
 	UPROPERTY()
 	TObjectPtr<AGridManager> GridManager;
+
+	TArray<FButton> Buttons;
+	TArray<FBox2D> Panels;
+	TArray<FToast> Toasts;
+	TMap<FName, float> Rolled;
+	double LastDrawTime = 0.0;
+	float DeltaSeconds = 0.0f;
+	FString EndBanner;
+	bool bBoundEvents = false;
 };

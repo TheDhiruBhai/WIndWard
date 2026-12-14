@@ -1,5 +1,6 @@
 #include "WindwardSimulation.h"
 
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/Engine.h"
@@ -18,7 +19,9 @@ namespace
 	const FIntPoint GDirs[4] = { FIntPoint(1, 0), FIntPoint(-1, 0), FIntPoint(0, 1), FIntPoint(0, -1) };
 	const TCHAR* GCubePath = TEXT("/Engine/BasicShapes/Cube.Cube");
 	const TCHAR* GPlanePath = TEXT("/Engine/BasicShapes/Plane.Plane");
-	const TCHAR* GSolidMaterialPath = TEXT("/Game/CityBuilder/Materials/M_BuildingSolid.M_BuildingSolid");
+	const TCHAR* GSolidMaterialPath = TEXT("/Game/CityBuilder/Materials/M_WW_Flat.M_WW_Flat");
+	const TCHAR* GFallbackSolidMaterialPath = TEXT("/Game/CityBuilder/Materials/M_BuildingSolid.M_BuildingSolid");
+	const FLinearColor GAsphalt(0.035f, 0.037f, 0.042f, 1.0f);
 	const TCHAR* GRoadMaterialPath = TEXT("/Game/CityBuilder/Materials/M_RoadTile.M_RoadTile");
 
 	int32 Stars(float Progress)
@@ -115,6 +118,11 @@ void AWindwardSimulation::BeginPlay()
 	PlumePush = 1.0f;
 
 	InitGrid();
+	if (bRoadDrivenGrid && GridManager)
+	{
+		// Roads make the grid: the world-wide grid lines are hidden, only road-side cells are drawn.
+		GridManager->bDrawDebugGrid = false;
+	}
 	BuildStartingTown();
 	RebuildNetworks();
 	RecalculateEnvironment();
@@ -187,13 +195,6 @@ void AWindwardSimulation::BuildStartingTown()
 		{
 			Cells.Add(FIntPoint(Seg.End.X, Y));
 		}
-		for (const FIntPoint& C : Cells)
-		{
-			if (InBounds(C) && !RoadLayer.Get(C))
-			{
-				SpawnRoadVisual(C);
-			}
-		}
 		AddRoadCells(Cells, false, Seg.bWithPowerLine);
 	}
 
@@ -233,6 +234,11 @@ void AWindwardSimulation::Tick(float DeltaTime)
 	{
 		RecalculateEnvironment();
 		RefreshMetrics();
+	}
+
+	if (bRoadGridDirty)
+	{
+		RebuildRoadGrid();
 	}
 
 	if (bDrawDebugLayers)
@@ -323,6 +329,7 @@ int32 AWindwardSimulation::PlaceBuilding(UWindwardBuildingData* Data, FIntPoint 
 	B.Data = Data;
 	B.Origin = Origin;
 	B.Size = bRotated ? FIntPoint(Data->Footprint.Y, Data->Footprint.X) : Data->Footprint;
+	B.FacingYaw = ChooseFacingYaw(Origin, B.Size, bRotated);
 	B.bLivedIn = Data->Role != EWindwardRole::Home || bLivedIn;
 	B.bPlayerBuilt = bPlayerBuilt;
 
@@ -347,6 +354,7 @@ int32 AWindwardSimulation::PlaceBuilding(UWindwardBuildingData* Data, FIntPoint 
 	IdToIndex.Add(B.Id, Buildings.Add(B));
 	bNetworkDirty = true;
 	bEnvironmentDirty = true;
+	bRoadGridDirty = true;
 
 	if (bPlayerBuilt && Data->Role == EWindwardRole::Wind)
 	{
@@ -398,6 +406,7 @@ bool AWindwardSimulation::RemoveBuilding(int32 BuildingId)
 	RebuildIdIndex();
 	bNetworkDirty = true;
 	bEnvironmentDirty = true;
+	bRoadGridDirty = true;
 	RefreshMetrics();
 	return true;
 }
@@ -422,6 +431,12 @@ int32 AWindwardSimulation::AddRoadCells(const TArray<FIntPoint>& Cells, bool bCh
 			ZoneLayer.Set(I, 0);
 			++Built;
 			SetGridOccupied(C, true);
+			SpawnRoadVisual(C);
+			OrientRoadVisual(C);
+			for (const FIntPoint& D : GDirs)
+			{
+				OrientRoadVisual(C + D);
+			}
 		}
 		if (bWithPowerLine)
 		{
@@ -430,6 +445,7 @@ int32 AWindwardSimulation::AddRoadCells(const TArray<FIntPoint>& Cells, bool bCh
 	}
 	bNetworkDirty = true;
 	bEnvironmentDirty = true;
+	bRoadGridDirty = true;
 	RefreshMetrics();
 	return Built;
 }
@@ -453,6 +469,7 @@ int32 AWindwardSimulation::AddPowerLineCells(const TArray<FIntPoint>& Cells, boo
 		SetGridOccupied(C, true);
 	}
 	bNetworkDirty = true;
+	bRoadGridDirty = true;
 	RefreshMetrics();
 	return Built;
 }
@@ -482,6 +499,7 @@ void AWindwardSimulation::ClearCell(FIntPoint Cell)
 	}
 	bNetworkDirty = true;
 	bEnvironmentDirty = true;
+	bRoadGridDirty = true;
 }
 
 int32 AWindwardSimulation::PaintZone(const TArray<FIntPoint>& Cells, EWindwardZone Zone)
@@ -506,6 +524,7 @@ int32 AWindwardSimulation::PaintZone(const TArray<FIntPoint>& Cells, EWindwardZo
 		ZoneLayer.Set(I, static_cast<uint8>(Zone));
 		++Painted;
 	}
+	bRoadGridDirty = true;
 	return Painted;
 }
 
@@ -1109,22 +1128,40 @@ bool AWindwardSimulation::GrowOne(EWindwardZone Zone)
 	for (UWindwardBuildingData* Data : Options)
 	{
 		// A lot's top-left cell must be zoned, so only zoned cells are checked (cost grows with zones, not the map).
-		TArray<FIntPoint> Lots;
+		// With the road-driven grid, lots may be rotated and the front edge must face the road.
+		TArray<TPair<FIntPoint, bool>> Lots;
+		const bool bSquare = Data->Footprint.X == Data->Footprint.Y;
 		for (const TPair<FIntPoint, uint8>& P : ZoneLayer.Cells)
 		{
 			const FIntPoint& O = P.Key;
-			if (P.Value == static_cast<uint8>(Zone) && LotIsFree(O, Data->Footprint, Zone) && TouchesRoad(O, Data->Footprint) && TouchesPoweredCell(O, Data->Footprint))
+			if (P.Value != static_cast<uint8>(Zone))
 			{
-				Lots.Add(O);
+				continue;
+			}
+			for (const bool bRot : { false, true })
+			{
+				if (bRot && (bSquare || !bRoadDrivenGrid))
+				{
+					continue;
+				}
+				const FIntPoint Size = bRot ? FIntPoint(Data->Footprint.Y, Data->Footprint.X) : Data->Footprint;
+				const bool bRoadOk = bRoadDrivenGrid ? FrontTouchesRoad(O, Size, bRot) : TouchesRoad(O, Size);
+				if (bRoadOk && LotIsFree(O, Size, Zone) && TouchesPoweredCell(O, Size))
+				{
+					Lots.Add(TPair<FIntPoint, bool>(O, bRot));
+				}
 			}
 		}
-		Lots.Sort([](const FIntPoint& A, const FIntPoint& B) { return A.Y != B.Y ? A.Y < B.Y : A.X < B.X; });
+		Lots.Sort([](const TPair<FIntPoint, bool>& A, const TPair<FIntPoint, bool>& B)
+		{
+			return A.Key.Y != B.Key.Y ? A.Key.Y < B.Key.Y : A.Key.X != B.Key.X ? A.Key.X < B.Key.X : (!A.Value && B.Value);
+		});
 		if (Lots.Num() == 0)
 		{
 			continue;
 		}
-		const FIntPoint Pick = Lots[FMath::Min(Lots.Num() - 1, static_cast<int32>(NextRandom() * Lots.Num()))];
-		if (PlaceBuilding(Data, Pick, false, false, true) != INDEX_NONE)
+		const TPair<FIntPoint, bool> Pick = Lots[FMath::Min(Lots.Num() - 1, static_cast<int32>(NextRandom() * Lots.Num()))];
+		if (PlaceBuilding(Data, Pick.Key, Pick.Value, false, true) != INDEX_NONE)
 		{
 			RebuildNetworks();
 			if (Zone == EWindwardZone::Industry)
@@ -1617,9 +1654,8 @@ void AWindwardSimulation::SpawnVisual(FWindwardBuilding& B)
 	}
 	else
 	{
-		// Art rule from the design doc: pivot at footprint centre, front edge facing +X.
-		const bool bRotated = B.Size != B.Data->Footprint;
-		Xform = FTransform(FRotator(0.0f, bRotated ? 90.0f : 0.0f, 0.0f), Center, FVector::OneVector);
+		// Art rule from the design doc: pivot at footprint centre, front edge facing +X. FacingYaw turns the front to the road.
+		Xform = FTransform(FRotator(0.0f, B.FacingYaw, 0.0f), Center, FVector::OneVector);
 	}
 
 	FActorSpawnParameters Params;
@@ -1643,6 +1679,10 @@ void AWindwardSimulation::SpawnVisual(FWindwardBuilding& B)
 		MeshComp->SetCollisionResponseToChannel(ECC_Visibility, ECR_Ignore);
 
 		UMaterialInterface* Mat = B.Data->Material ? B.Data->Material.Get() : LoadObject<UMaterialInterface>(nullptr, GSolidMaterialPath);
+		if (!Mat)
+		{
+			Mat = LoadObject<UMaterialInterface>(nullptr, GFallbackSolidMaterialPath);
+		}
 		if (Mat)
 		{
 			if (bPlaceholder)
@@ -1686,6 +1726,13 @@ void AWindwardSimulation::SpawnRoadVisual(const FIntPoint& Cell)
 	{
 		return;
 	}
+	if (const TWeakObjectPtr<AActor>* Existing = RoadVisuals.Find(Cell))
+	{
+		if (Existing->IsValid())
+		{
+			return;
+		}
+	}
 	const float Tile = GridManager->TileSize;
 	const FTransform Xform(FRotator::ZeroRotator, GridManager->GridToWorld(Cell) + FVector(0.0f, 0.0f, 2.0f), FVector(Tile / 100.0f, Tile / 100.0f, 1.0f));
 	FActorSpawnParameters Params;
@@ -1697,14 +1744,291 @@ void AWindwardSimulation::SpawnRoadVisual(const FIntPoint& Cell)
 		MeshComp->SetStaticMesh(Plane);
 		MeshComp->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
 		MeshComp->SetCollisionResponseToAllChannels(ECR_Ignore);
-		if (UMaterialInterface* Mat = LoadObject<UMaterialInterface>(nullptr, GRoadMaterialPath))
+		MeshComp->SetCastShadow(false);
+		// Flat dark asphalt until M_RoadTile compiles again (it falls back to the engine's default material).
+		UMaterialInterface* Mat = LoadObject<UMaterialInterface>(nullptr, GSolidMaterialPath);
+		if (!Mat)
 		{
-			UMaterialInstanceDynamic* MID = MeshComp->CreateAndSetMaterialInstanceDynamicFromMaterial(0, Mat);
-			if (MID)
+			Mat = LoadObject<UMaterialInterface>(nullptr, GRoadMaterialPath);
+		}
+		if (Mat)
+		{
+			if (UMaterialInstanceDynamic* MID = MeshComp->CreateAndSetMaterialInstanceDynamicFromMaterial(0, Mat))
 			{
+				MID->SetVectorParameterValue(TEXT("Color"), GAsphalt);
 				MID->SetScalarParameterValue(TEXT("UVTileLength"), 1.0f);
 			}
 		}
+#if WITH_EDITOR
+		Road->SetActorLabel(FString::Printf(TEXT("WW_Road_%d_%d"), Cell.X, Cell.Y));
+#endif
+		RoadVisuals.Add(Cell, Road);
+	}
+}
+
+void AWindwardSimulation::OrientRoadVisual(const FIntPoint& Cell)
+{
+	const TWeakObjectPtr<AActor>* Found = RoadVisuals.Find(Cell);
+	AActor* Road = Found ? Found->Get() : nullptr;
+	if (!Road)
+	{
+		return;
+	}
+	// The road texture runs along local X: turn it 90 degrees on roads that run along Y.
+	const bool bAlongX = HasRoad(Cell + FIntPoint(1, 0)) || HasRoad(Cell - FIntPoint(1, 0));
+	const bool bAlongY = HasRoad(Cell + FIntPoint(0, 1)) || HasRoad(Cell - FIntPoint(0, 1));
+	Road->SetActorRotation(FRotator(0.0f, (bAlongY && !bAlongX) ? 90.0f : 0.0f, 0.0f));
+}
+
+bool AWindwardSimulation::RemoveRoadCell(FIntPoint Cell)
+{
+	if (!InBounds(Cell) || !RoadLayer.Get(Cell))
+	{
+		return false;
+	}
+	RoadLayer.Set(Cell, 0);
+	LineLayer.Set(Cell, 0);
+	if (TWeakObjectPtr<AActor>* Found = RoadVisuals.Find(Cell))
+	{
+		if (AActor* Road = Found->Get())
+		{
+			Road->Destroy();
+		}
+		RoadVisuals.Remove(Cell);
+	}
+	if (CellBuilding.Get(Cell) == INDEX_NONE)
+	{
+		SetGridOccupied(Cell, false);
+	}
+	for (const FIntPoint& D : GDirs)
+	{
+		OrientRoadVisual(Cell + D);
+	}
+
+	// Zones only live beside roads: drop the ones this road was holding up.
+	TArray<FIntPoint> Orphaned;
+	for (const TPair<FIntPoint, uint8>& Z : ZoneLayer.Cells)
+	{
+		if (FMath::Abs(Z.Key.X - Cell.X) + FMath::Abs(Z.Key.Y - Cell.Y) <= ZoneDepth * 2 && !IsNearRoad(Z.Key))
+		{
+			Orphaned.Add(Z.Key);
+		}
+	}
+	for (const FIntPoint& C : Orphaned)
+	{
+		ZoneLayer.Set(C, 0);
+	}
+
+	bNetworkDirty = true;
+	bEnvironmentDirty = true;
+	bRoadGridDirty = true;
+	RefreshMetrics();
+	return true;
+}
+
+bool AWindwardSimulation::SideTouchesRoad(const FIntPoint& Origin, const FIntPoint& Size, const FIntPoint& Dir) const
+{
+	if (Dir.X != 0)
+	{
+		const int32 X = Dir.X > 0 ? Origin.X + Size.X : Origin.X - 1;
+		for (int32 Y = Origin.Y; Y < Origin.Y + Size.Y; ++Y)
+		{
+			if (HasRoad(FIntPoint(X, Y))) return true;
+		}
+		return false;
+	}
+	const int32 Y = Dir.Y > 0 ? Origin.Y + Size.Y : Origin.Y - 1;
+	for (int32 X = Origin.X; X < Origin.X + Size.X; ++X)
+	{
+		if (HasRoad(FIntPoint(X, Y))) return true;
+	}
+	return false;
+}
+
+bool AWindwardSimulation::FrontTouchesRoad(const FIntPoint& Origin, const FIntPoint& Size, bool bRotated) const
+{
+	// Unrotated art faces +X (front edge on an X side); rotated art faces +Y. Square footprints can face any side.
+	const bool bSquare = Size.X == Size.Y;
+	if (!bRotated || bSquare)
+	{
+		if (SideTouchesRoad(Origin, Size, FIntPoint(1, 0)) || SideTouchesRoad(Origin, Size, FIntPoint(-1, 0))) return true;
+	}
+	if (bRotated || bSquare)
+	{
+		if (SideTouchesRoad(Origin, Size, FIntPoint(0, 1)) || SideTouchesRoad(Origin, Size, FIntPoint(0, -1))) return true;
+	}
+	return false;
+}
+
+float AWindwardSimulation::ChooseFacingYaw(const FIntPoint& Origin, const FIntPoint& Size, bool bRotated) const
+{
+	const float DefaultYaw = bRotated ? 90.0f : 0.0f;
+	if (!bRoadDrivenGrid)
+	{
+		return DefaultYaw;
+	}
+	struct FSide { FIntPoint Dir; float Yaw; };
+	const FSide XSides[2] = { { FIntPoint(1, 0), 0.0f }, { FIntPoint(-1, 0), 180.0f } };
+	const FSide YSides[2] = { { FIntPoint(0, 1), 90.0f }, { FIntPoint(0, -1), 270.0f } };
+	const bool bSquare = Size.X == Size.Y;
+
+	TArray<FSide, TInlineAllocator<4>> Order;
+	Order.Append(bRotated ? YSides : XSides, 2);
+	if (bSquare)
+	{
+		Order.Append(bRotated ? XSides : YSides, 2);
+	}
+	for (const FSide& S : Order)
+	{
+		if (SideTouchesRoad(Origin, Size, S.Dir))
+		{
+			return S.Yaw;
+		}
+	}
+	return DefaultYaw;
+}
+
+bool AWindwardSimulation::FindRoadSnap(UWindwardBuildingData* Data, FIntPoint Cursor, bool bPreferRotated, FIntPoint& OutOrigin, bool& bOutRotated) const
+{
+	OutOrigin = Cursor;
+	bOutRotated = bPreferRotated;
+	if (!Data || HasRoad(Cursor))
+	{
+		return false;
+	}
+
+	// Nearest road straight out from the cursor in the four grid directions.
+	const int32 Reach = ZoneDepth + FMath::Max(Data->Footprint.X, Data->Footprint.Y);
+	int32 BestStep = MAX_int32;
+	FIntPoint Side = FIntPoint::ZeroValue;   // from the road toward the building
+	FIntPoint Road = FIntPoint::ZeroValue;
+	for (const FIntPoint& D : GDirs)
+	{
+		for (int32 Step = 1; Step <= Reach && Step < BestStep; ++Step)
+		{
+			const FIntPoint R = Cursor - D * Step;
+			if (HasRoad(R))
+			{
+				BestStep = Step;
+				Side = D;
+				Road = R;
+				break;
+			}
+		}
+	}
+	if (BestStep == MAX_int32)
+	{
+		return false;
+	}
+
+	// Front faces the road: across an X road side the art stays unrotated, across a Y side it turns.
+	const bool bSquare = Data->Footprint.X == Data->Footprint.Y;
+	const bool bRot = bSquare ? bPreferRotated : (Side.Y != 0);
+	const FIntPoint Size = bRot ? FIntPoint(Data->Footprint.Y, Data->Footprint.X) : Data->Footprint;
+
+	FIntPoint O;
+	if (Side.X != 0)
+	{
+		O.X = Side.X > 0 ? Road.X + 1 : Road.X - Size.X;
+		O.Y = Cursor.Y - (Size.Y - 1) / 2;
+	}
+	else
+	{
+		O.Y = Side.Y > 0 ? Road.Y + 1 : Road.Y - Size.Y;
+		O.X = Cursor.X - (Size.X - 1) / 2;
+	}
+	OutOrigin = O;
+	bOutRotated = bRot;
+	return true;
+}
+
+bool AWindwardSimulation::IsRoadSideCell(FIntPoint Cell) const
+{
+	return InBounds(Cell) && IsBuildable(Cell) && !RoadLayer.Get(Cell) && !LineLayer.Get(Cell)
+		&& CellBuilding.Get(Cell) == INDEX_NONE && IsNearRoad(Cell);
+}
+
+void AWindwardSimulation::RebuildRoadGrid()
+{
+	bRoadGridDirty = false;
+	if (!GridManager || !GetWorld())
+	{
+		return;
+	}
+
+	if (!RoadGridEmptyISM)
+	{
+		UStaticMesh* Plane = LoadObject<UStaticMesh>(nullptr, GPlanePath);
+		UMaterialInterface* Mat = RoadGridMaterial ? RoadGridMaterial.Get() : LoadObject<UMaterialInterface>(nullptr, GSolidMaterialPath);
+		auto MakeISM = [&](const TCHAR* Name, const FLinearColor& Color) -> UInstancedStaticMeshComponent*
+		{
+			UInstancedStaticMeshComponent* ISM = NewObject<UInstancedStaticMeshComponent>(this, Name);
+			ISM->SetupAttachment(RootComponent);
+			ISM->SetUsingAbsoluteLocation(true);
+			ISM->SetUsingAbsoluteRotation(true);
+			ISM->SetUsingAbsoluteScale(true);
+			ISM->SetMobility(EComponentMobility::Movable);
+			ISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			ISM->SetCastShadow(false);
+			ISM->SetStaticMesh(Plane);
+			ISM->RegisterComponent();
+			ISM->SetWorldTransform(FTransform::Identity);
+			if (Mat)
+			{
+				if (UMaterialInstanceDynamic* MID = ISM->CreateAndSetMaterialInstanceDynamicFromMaterial(0, Mat))
+				{
+					MID->SetVectorParameterValue(TEXT("Color"), Color);
+				}
+			}
+			return ISM;
+		};
+		RoadGridEmptyISM = MakeISM(TEXT("RoadGridEmpty"), RoadGridEmptyColor);
+		RoadGridHomesISM = MakeISM(TEXT("RoadGridHomes"), RoadGridHomesColor);
+		RoadGridIndustryISM = MakeISM(TEXT("RoadGridIndustry"), RoadGridIndustryColor);
+	}
+
+	RoadGridEmptyISM->ClearInstances();
+	RoadGridHomesISM->ClearInstances();
+	RoadGridIndustryISM->ClearInstances();
+	if (!bRoadDrivenGrid || !bShowRoadGrid)
+	{
+		return;
+	}
+
+	// Cells beside each road, up to ZoneDepth deep, stopping at the next road (like Cities: Skylines zone strips).
+	TSet<FIntPoint> Cells;
+	for (const TPair<FIntPoint, uint8>& R : RoadLayer.Cells)
+	{
+		if (!R.Value)
+		{
+			continue;
+		}
+		for (const FIntPoint& D : GDirs)
+		{
+			for (int32 Step = 1; Step <= ZoneDepth; ++Step)
+			{
+				const FIntPoint C = R.Key + D * Step;
+				if (RoadLayer.Get(C))
+				{
+					break;
+				}
+				if (IsRoadSideCell(C))
+				{
+					Cells.Add(C);
+				}
+			}
+		}
+	}
+
+	const float Tile = GridManager->TileSize;
+	const FVector Scale(Tile * RoadGridTileScale / 100.0f, Tile * RoadGridTileScale / 100.0f, 1.0f);
+	for (const FIntPoint& C : Cells)
+	{
+		const FTransform Xform(FRotator::ZeroRotator, GridManager->GridToWorld(C) + FVector(0.0f, 0.0f, 1.0f), Scale);
+		const EWindwardZone Zone = static_cast<EWindwardZone>(ZoneLayer.Get(C));
+		UInstancedStaticMeshComponent* Target = Zone == EWindwardZone::Homes ? RoadGridHomesISM.Get()
+			: Zone == EWindwardZone::Industry ? RoadGridIndustryISM.Get() : RoadGridEmptyISM.Get();
+		Target->AddInstance(Xform, true);
 	}
 }
 
@@ -1730,7 +2054,7 @@ void AWindwardSimulation::DrawDebugLayers() const
 
 	for (const TPair<FIntPoint, uint8>& Z : ZoneLayer.Cells)
 	{
-		if (CellBuilding.Get(Z.Key) == INDEX_NONE)
+		if (!(bRoadDrivenGrid && bShowRoadGrid) && CellBuilding.Get(Z.Key) == INDEX_NONE)
 		{
 			const FColor ZoneColor = Z.Value == static_cast<uint8>(EWindwardZone::Homes) ? FColor(255, 209, 102) : FColor(255, 140, 90);
 			DrawDebugBox(World, GridManager->GridToWorld(Z.Key) + FVector(0, 0, 3), FVector(Tile * 0.45f, Tile * 0.45f, 1.0f), ZoneColor, false, -1.0f, 0, 3.0f);

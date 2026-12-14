@@ -6,6 +6,7 @@
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "GridManager.h"
+#include "WindwardHUD.h"
 #include "InputCoreTypes.h"
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -84,6 +85,7 @@ void ACityPlayerController::SetupInputComponent()
 	InputComponent->BindKey(EKeys::R, IE_Pressed, this, &ACityPlayerController::ToggleRotate);
 	InputComponent->BindKey(EKeys::SpaceBar, IE_Pressed, this, &ACityPlayerController::TogglePause);
 	InputComponent->BindKey(EKeys::T, IE_Pressed, this, &ACityPlayerController::CycleSpeed);
+	InputComponent->BindKey(EKeys::H, IE_Pressed, this, &ACityPlayerController::ToggleGameUI);
 }
 
 void ACityPlayerController::EnsureAssetsLoaded()
@@ -234,7 +236,18 @@ void ACityPlayerController::Tick(float DeltaTime)
 		Simulation = Cast<AWindwardSimulation>(UGameplayStatics::GetActorOfClass(GetWorld(), AWindwardSimulation::StaticClass()));
 	}
 
+	PlacementStatus.Reset();
 	bHasValidCursorHit = TraceCursorToGround(LastGroundHitLocation);
+
+	// The world ignores the mouse while it is over the UI.
+	if (const AWindwardHUD* Hud = Cast<AWindwardHUD>(GetHUD()))
+	{
+		float MX = 0.0f, MY = 0.0f;
+		if (GetMousePosition(MX, MY) && Hud->IsOverUI(FVector2D(MX, MY)))
+		{
+			bHasValidCursorHit = false;
+		}
+	}
 	if (bHasValidCursorHit)
 	{
 		HoveredCell = GridManager->WorldToGrid(LastGroundHitLocation);
@@ -275,14 +288,16 @@ void ACityPlayerController::UpdateBuildingPreview(const FVector& GroundLocation)
 		return;
 	}
 
-	const FIntPoint Cell = GridManager->WorldToGrid(GroundLocation);
+	FIntPoint Cell = GridManager->WorldToGrid(GroundLocation);
 	const float TileSize = GridManager->TileSize;
 
-	// With the Windward simulation, the ghost covers the selected building's whole footprint.
+	// With the Windward simulation, the ghost covers the selected building's whole footprint, snapped to the nearest road.
 	FIntPoint Size(1, 1);
+	bool bRotated = bRotateBuilding;
 	if (Simulation && SelectedBuilding)
 	{
-		Size = bRotateBuilding ? FIntPoint(SelectedBuilding->Footprint.Y, SelectedBuilding->Footprint.X) : SelectedBuilding->Footprint;
+		ResolveBuildingPlacement(Cell, Cell, bRotated);
+		Size = bRotated ? FIntPoint(SelectedBuilding->Footprint.Y, SelectedBuilding->Footprint.X) : SelectedBuilding->Footprint;
 	}
 	const FVector SnappedCenter = GridManager->GridToWorld(Cell) + FVector((Size.X - 1) * TileSize * 0.5f, (Size.Y - 1) * TileSize * 0.5f, 0.0f);
 
@@ -298,14 +313,11 @@ void ACityPlayerController::UpdateBuildingPreview(const FVector& GroundLocation)
 	if (Simulation && SelectedBuilding)
 	{
 		FText Reason;
-		bIsFree = Simulation->CanPlaceBuilding(SelectedBuilding, Cell, bRotateBuilding, Reason);
-		if (GEngine)
-		{
-			const FString Line = FString::Printf(TEXT("%s  |  %d coins  |  %s"),
-				*SelectedBuilding->DisplayName.ToString(), SelectedBuilding->Cost,
-				bIsFree ? TEXT("Fits") : *Reason.ToString());
-			GEngine->AddOnScreenDebugMessage(0x5757A000ull, 0.0f, bIsFree ? FColor(120, 230, 140) : FColor(255, 130, 110), Line);
-		}
+		bIsFree = Simulation->CanPlaceBuilding(SelectedBuilding, Cell, bRotated, Reason);
+		PlacementStatus = FString::Printf(TEXT("%s   %d coins   %s"),
+			*SelectedBuilding->DisplayName.ToString(), SelectedBuilding->Cost,
+			bIsFree ? TEXT("Click to build") : *Reason.ToString());
+		bPlacementOk = bIsFree;
 	}
 	if (GhostBuildingMID)
 	{
@@ -320,7 +332,7 @@ void ACityPlayerController::UpdateRoadPreview(const FVector& GroundLocation)
 		return;
 	}
 
-	const FIntPoint EndCell = GridManager->ClampCellToBounds(GridManager->WorldToGrid(GroundLocation));
+	const FIntPoint EndCell = ConstrainRoadEnd(RoadStartCell, GridManager->ClampCellToBounds(GridManager->WorldToGrid(GroundLocation)));
 	ApplyRoadTransformAndUV(RoadPreviewActor, RoadPreviewMID, RoadStartCell, EndCell);
 }
 
@@ -369,6 +381,15 @@ void ACityPlayerController::HandleLeftClick()
 		return;
 	}
 
+	if (AWindwardHUD* Hud = Cast<AWindwardHUD>(GetHUD()))
+	{
+		float MX = 0.0f, MY = 0.0f;
+		if (GetMousePosition(MX, MY) && Hud->HandleClick(FVector2D(MX, MY)))
+		{
+			return;
+		}
+	}
+
 	FVector ClickGroundLocation = LastGroundHitLocation;
 	if (!TraceCursorToGround(ClickGroundLocation))
 	{
@@ -381,13 +402,16 @@ void ACityPlayerController::HandleLeftClick()
 	{
 		if (Simulation && SelectedBuilding)
 		{
+			FIntPoint Origin;
+			bool bRotated = bRotateBuilding;
+			ResolveBuildingPlacement(ClickedCell, Origin, bRotated);
 			FText Reason;
-			if (!Simulation->CanPlaceBuilding(SelectedBuilding, ClickedCell, bRotateBuilding, Reason))
+			if (!Simulation->CanPlaceBuilding(SelectedBuilding, Origin, bRotated, Reason))
 			{
 				ShowMessage(Reason.ToString());
 				return;
 			}
-			Simulation->PlaceBuilding(SelectedBuilding, ClickedCell, bRotateBuilding, true, true);
+			Simulation->PlaceBuilding(SelectedBuilding, Origin, bRotated, true, true);
 			return;
 		}
 		if (GridManager->IsCellValidAndFree(ClickedCell))
@@ -447,7 +471,7 @@ void ACityPlayerController::HandleLeftClick()
 	else
 	{
 		// Second Left-Click: finalize road in place and mark all overlapped cells occupied.
-		const FIntPoint EndCell = GridManager->ClampCellToBounds(ClickedCell);
+		const FIntPoint EndCell = ConstrainRoadEnd(RoadStartCell, GridManager->ClampCellToBounds(ClickedCell));
 		ApplyRoadTransformAndUV(RoadPreviewActor, RoadPreviewMID, RoadStartCell, EndCell);
 
 		const FVector StartWorld = GridManager->GridToWorld(RoadStartCell);
@@ -476,6 +500,12 @@ void ACityPlayerController::HandleLeftClick()
 				return;
 			}
 			Simulation->AddRoadCells(OverlappedCells, true, false);
+
+			// The simulation owns one mesh per road cell (so roads can be bulldozed); the drag preview goes away.
+			if (RoadPreviewActor)
+			{
+				RoadPreviewActor->Destroy();
+			}
 		}
 
 		for (const FIntPoint& Cell : OverlappedCells)
@@ -559,21 +589,21 @@ void ACityPlayerController::SelectHomesZoneMode()
 {
 	CancelRoadDrag();
 	CurrentMode = EPlacementMode::ZoneHomes;
-	ShowMessage(TEXT("Homes zone: click two corners. Only cells within 3 of a road take the zone."), FColor::White);
+	ShowMessage(TEXT("Homes zone: click two corners. Paints the road-side cells."), FColor::White);
 }
 
 void ACityPlayerController::SelectIndustryZoneMode()
 {
 	CancelRoadDrag();
 	CurrentMode = EPlacementMode::ZoneIndustry;
-	ShowMessage(TEXT("Industry zone: click two corners. Only cells within 3 of a road take the zone."), FColor::White);
+	ShowMessage(TEXT("Industry zone: click two corners. Paints the road-side cells."), FColor::White);
 }
 
 void ACityPlayerController::SelectBulldozeMode()
 {
 	CancelRoadDrag();
 	CurrentMode = EPlacementMode::Bulldoze;
-	ShowMessage(TEXT("Bulldoze: click two corners. Removes buildings, power lines and zones."), FColor::White);
+	ShowMessage(TEXT("Bulldoze: click two corners (or the same cell twice). Removes buildings, roads, power lines and zones."), FColor::White);
 }
 
 void ACityPlayerController::NextBuilding()
@@ -671,7 +701,7 @@ void ACityPlayerController::HandleAreaClick(const FIntPoint& ClickedCell)
 		return;
 	}
 
-	// Bulldoze. Roads are left alone because their meshes belong to the road tool.
+	// Bulldoze: buildings, roads (and the zones they held up), power lines and zones.
 	TSet<int32> Removed;
 	for (const FIntPoint& Cell : Rect)
 	{
@@ -687,15 +717,52 @@ void ACityPlayerController::HandleAreaClick(const FIntPoint& ClickedCell)
 				}
 			}
 		}
-		else if (!Simulation->HasRoad(Cell))
+		else if (Simulation->HasRoad(Cell))
+		{
+			Simulation->RemoveRoadCell(Cell);
+		}
+		else
 		{
 			Simulation->ClearCell(Cell);
 		}
 	}
 }
 
+void ACityPlayerController::ResolveBuildingPlacement(const FIntPoint& Cursor, FIntPoint& OutOrigin, bool& bOutRotated) const
+{
+	OutOrigin = Cursor;
+	bOutRotated = bRotateBuilding;
+	if (Simulation && SelectedBuilding && Simulation->bRoadDrivenGrid && SelectedBuilding->bNeedsRoadAccess)
+	{
+		Simulation->FindRoadSnap(SelectedBuilding, Cursor, bRotateBuilding, OutOrigin, bOutRotated);
+	}
+}
+
+FIntPoint ACityPlayerController::ConstrainRoadEnd(const FIntPoint& Start, const FIntPoint& End) const
+{
+	if (!Simulation)
+	{
+		return End;
+	}
+	const FIntPoint Delta = End - Start;
+	return FMath::Abs(Delta.X) >= FMath::Abs(Delta.Y) ? FIntPoint(End.X, Start.Y) : FIntPoint(Start.X, End.Y);
+}
+
+void ACityPlayerController::ToggleGameUI()
+{
+	if (AWindwardHUD* Hud = Cast<AWindwardHUD>(GetHUD()))
+	{
+		Hud->ToggleUI();
+	}
+}
+
 void ACityPlayerController::ShowMessage(const FString& Text, const FColor& Color) const
 {
+	if (AWindwardHUD* Hud = Cast<AWindwardHUD>(GetHUD()))
+	{
+		Hud->PushToast(Text, FLinearColor(Color));
+		return;
+	}
 	if (GEngine)
 	{
 		GEngine->AddOnScreenDebugMessage(0x5757B000ull, 3.0f, Color, Text);
@@ -718,8 +785,11 @@ void ACityPlayerController::UpdatePlumePreview()
 	FString Key;
 	if (CurrentMode == EPlacementMode::Building && SelectedBuilding && SelectedBuilding->Pollution > 0.0f)
 	{
-		Simulation->PreviewPlume(SelectedBuilding, HoveredCell, bRotateBuilding, Cells, Values);
-		Key = FString::Printf(TEXT("P_%s_%d_%d_%d"), *SelectedBuilding->GetName(), HoveredCell.X, HoveredCell.Y, bRotateBuilding ? 1 : 0);
+		FIntPoint Origin;
+		bool bRotated = bRotateBuilding;
+		ResolveBuildingPlacement(HoveredCell, Origin, bRotated);
+		Simulation->PreviewPlume(SelectedBuilding, Origin, bRotated, Cells, Values);
+		Key = FString::Printf(TEXT("P_%s_%d_%d_%d"), *SelectedBuilding->GetName(), Origin.X, Origin.Y, bRotated ? 1 : 0);
 	}
 	else
 	{

@@ -136,6 +136,17 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Windward")
 	FIntPoint GetHoveredCell() const { return HoveredCell; }
 
+	/** What placing the selected building here would do (for the HUD's status line). Empty when not placing. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	FString PlacementStatus;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	bool bPlacementOk = false;
+
+	/** H: hides or shows the game UI (for clean recordings). */
+	UFUNCTION(BlueprintCallable, Category = "Windward")
+	void ToggleGameUI();
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaTime) override;
@@ -153,6 +164,10 @@ private:
 	void HandleAreaClick(const FIntPoint& ClickedCell);
 	void ShowMessage(const FString& Text, const FColor& Color = FColor(255, 150, 120)) const;
 	bool IsAreaMode() const;
+	/** Where the selected building goes for a cursor cell: snapped flush to the nearest road when the road-driven grid is on. */
+	void ResolveBuildingPlacement(const FIntPoint& Cursor, FIntPoint& OutOrigin, bool& bOutRotated) const;
+	/** Keeps roads straight on the grid (along X or Y) when the simulation runs. */
+	FIntPoint ConstrainRoadEnd(const FIntPoint& Start, const FIntPoint& End) const;
 
 	UPROPERTY()
 	TObjectPtr<AWindwardSimulation> Simulation;

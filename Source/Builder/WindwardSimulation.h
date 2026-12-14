@@ -109,6 +109,10 @@ struct FWindwardBuilding
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
 	TArray<FWindwardHappinessFactor> HappinessFactors;
 
+	/** Which way the building's front faces (degrees; 0 = +X). Chosen so the front faces a road. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	float FacingYaw = 0.0f;
+
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
 	TWeakObjectPtr<AActor> Visual;
 
@@ -482,6 +486,33 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Goals")
 	int32 LoseAfterMonthsInDebt = 12;
 
+	// ================= Road-driven grid (Cities: Skylines style) =================
+
+	/** Roads create the buildable cells beside them: the world grid lines are hidden, buildings snap flush to the nearest road and face it. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Road Grid")
+	bool bRoadDrivenGrid = true;
+
+	/** Draws the road-side cells as tiles, tinted by zone. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Road Grid")
+	bool bShowRoadGrid = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Road Grid")
+	FLinearColor RoadGridEmptyColor = FLinearColor(0.30f, 0.36f, 0.42f, 1.0f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Road Grid")
+	FLinearColor RoadGridHomesColor = FLinearColor(0.55f, 0.42f, 0.10f, 1.0f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Road Grid")
+	FLinearColor RoadGridIndustryColor = FLinearColor(0.55f, 0.20f, 0.08f, 1.0f);
+
+	/** Tile size as a fraction of a cell, so gaps between tiles read as grid lines. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Road Grid", meta = (ClampMin = "0.1", ClampMax = "1.0"))
+	float RoadGridTileScale = 0.9f;
+
+	/** Optional material for the tiles (needs a "Color" vector parameter). Defaults to M_WW_Flat. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Road Grid")
+	TObjectPtr<UMaterialInterface> RoadGridMaterial;
+
 	/** Prints date, goals, power and money in the top-left until the real HUD exists. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Debug")
 	bool bShowDebugOnScreen = true;
@@ -547,6 +578,21 @@ public:
 	/** Removes a road or power line on this cell, or clears its zone. */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
 	void ClearCell(FIntPoint Cell);
+
+	/** Removes a road cell (and any power line on it), its mesh, and zones no longer near a road. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
+	bool RemoveRoadCell(FIntPoint Cell);
+
+	/**
+	 * Road-driven placement: finds the nearest road to Cursor and puts the footprint flush against it, front facing the road.
+	 * Returns false if no road is close enough (OutOrigin = Cursor, bOutRotated = bPreferRotated then).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
+	bool FindRoadSnap(UWindwardBuildingData* Data, FIntPoint Cursor, bool bPreferRotated, FIntPoint& OutOrigin, bool& bOutRotated) const;
+
+	/** True for an empty buildable cell created by a road (what the road grid draws). */
+	UFUNCTION(BlueprintPure, Category = "Windward|Query")
+	bool IsRoadSideCell(FIntPoint Cell) const;
 
 	/** Paints the zone on every cell that can take it. Returns how many cells were zoned. */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
@@ -676,7 +722,24 @@ private:
 	bool TrySpend(int32 Amount);
 	float OutputNow(const FWindwardBuilding& B, float SunFactor, float WindF) const;
 	void SpawnRoadVisual(const FIntPoint& Cell);
+	void OrientRoadVisual(const FIntPoint& Cell);
+	bool SideTouchesRoad(const FIntPoint& Origin, const FIntPoint& Size, const FIntPoint& Dir) const;
+	bool FrontTouchesRoad(const FIntPoint& Origin, const FIntPoint& Size, bool bRotated) const;
+	float ChooseFacingYaw(const FIntPoint& Origin, const FIntPoint& Size, bool bRotated) const;
+	void RebuildRoadGrid();
 	void UpdateVisual(const FWindwardBuilding& B);
+
+	TMap<FIntPoint, TWeakObjectPtr<AActor>> RoadVisuals;
+	bool bRoadGridDirty = true;
+
+	UPROPERTY()
+	TObjectPtr<class UInstancedStaticMeshComponent> RoadGridEmptyISM;
+
+	UPROPERTY()
+	TObjectPtr<class UInstancedStaticMeshComponent> RoadGridHomesISM;
+
+	UPROPERTY()
+	TObjectPtr<class UInstancedStaticMeshComponent> RoadGridIndustryISM;
 	void DrawDebugLayers() const;
 	void ShowDebugText() const;
 
