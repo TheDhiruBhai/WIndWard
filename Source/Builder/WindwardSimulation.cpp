@@ -11,6 +11,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+#include "WindwardPlaceholderArt.h"
 
 #define LOCTEXT_NAMESPACE "Windward"
 
@@ -1636,6 +1637,21 @@ void AWindwardSimulation::SpawnVisual(FWindwardBuilding& B)
 
 	UStaticMesh* Mesh = B.Data->Mesh;
 	const bool bPlaceholder = Mesh == nullptr;
+
+	// No art yet: a low-poly model built from basic shapes, facing the road.
+	if (bPlaceholder && bLowPolyPlaceholders)
+	{
+		UMaterialInterface* Flat = LoadObject<UMaterialInterface>(nullptr, GSolidMaterialPath);
+		if (AActor* Model = WindwardPlaceholderArt::Spawn(World, B.Data, Center, B.FacingYaw, Tile, B.Id, Flat))
+		{
+#if WITH_EDITOR
+			Model->SetActorLabel(FString::Printf(TEXT("WW_%s_%d"), *B.Data->GetName(), B.Id));
+#endif
+			B.Visual = Model;
+			UpdateVisual(B);
+			return;
+		}
+	}
 	if (bPlaceholder)
 	{
 		Mesh = LoadObject<UStaticMesh>(nullptr, GCubePath);
@@ -1702,18 +1718,45 @@ void AWindwardSimulation::SpawnVisual(FWindwardBuilding& B)
 
 void AWindwardSimulation::UpdateVisual(const FWindwardBuilding& B)
 {
-	AStaticMeshActor* Actor = Cast<AStaticMeshActor>(B.Visual.Get());
-	if (!Actor || !Actor->GetStaticMeshComponent())
-	{
-		return;
-	}
-	UMaterialInstanceDynamic* MID = Cast<UMaterialInstanceDynamic>(Actor->GetStaticMeshComponent()->GetMaterial(0));
-	if (!MID)
+	AActor* Actor = B.Visual.Get();
+	if (!Actor || !B.Data)
 	{
 		return;
 	}
 	const bool bGreyedOut = (B.Data->Role == EWindwardRole::Home && !B.bLivedIn) || (B.Data->Role == EWindwardRole::CoalPlant && !B.bOpen);
-	const FLinearColor Color = bGreyedOut ? FLinearColor(0.35f, 0.33f, 0.31f) : B.Data->GetCategoryColor();
+	const FLinearColor Grey(0.35f, 0.33f, 0.31f);
+
+	// Low-poly placeholder: tint the "Body" parts grey, or give them back their own colour.
+	TArray<UStaticMeshComponent*> Parts;
+	Actor->GetComponents<UStaticMeshComponent>(Parts);
+	bool bHasBodyParts = false;
+	for (UStaticMeshComponent* Part : Parts)
+	{
+		if (!Part->ComponentHasTag(WindwardPlaceholderArt::BodyTag))
+		{
+			continue;
+		}
+		bHasBodyParts = true;
+		FLinearColor Own = B.Data->GetCategoryColor();
+		WindwardPlaceholderArt::GetBodyColor(Part, Own);
+		if (UMaterialInstanceDynamic* MID = Cast<UMaterialInstanceDynamic>(Part->GetMaterial(0)))
+		{
+			MID->SetVectorParameterValue(TEXT("Color"), bGreyedOut ? Grey : Own);
+		}
+	}
+	if (bHasBodyParts)
+	{
+		return;
+	}
+
+	// Single cube placeholder.
+	AStaticMeshActor* MeshActor = Cast<AStaticMeshActor>(Actor);
+	UMaterialInstanceDynamic* MID = MeshActor && MeshActor->GetStaticMeshComponent() ? Cast<UMaterialInstanceDynamic>(MeshActor->GetStaticMeshComponent()->GetMaterial(0)) : nullptr;
+	if (!MID)
+	{
+		return;
+	}
+	const FLinearColor Color = bGreyedOut ? Grey : B.Data->GetCategoryColor();
 	MID->SetVectorParameterValue(TEXT("Color"), Color);
 	MID->SetVectorParameterValue(TEXT("BaseColor"), Color);
 }

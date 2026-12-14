@@ -1,4 +1,6 @@
 #include "CityCameraPawn.h"
+#include "GridManager.h"
+#include "Kismet/GameplayStatics.h"
 
 #include "Camera/CameraComponent.h"
 #include "Components/InputComponent.h"
@@ -184,4 +186,16 @@ void ACityCameraPawn::Tick(float DeltaTime)
 		CurrentPitch = FMath::Clamp(FMath::FInterpTo(CurrentPitch, TargetPitch, DeltaTime, RotationInterpSpeed), MinPitch, MaxPitch);
 		SpringArm->SetRelativeRotation(FRotator(CurrentPitch, CurrentYaw, 0.0f));
 	}
+}
+
+void ACityCameraPawn::WindwardCam(int32 CellX, int32 CellY, float Zoom, float Pitch, float Yaw)
+{
+	if (const AGridManager* Grid = Cast<AGridManager>(UGameplayStatics::GetActorOfClass(GetWorld(), AGridManager::StaticClass())))
+	{
+		const FVector Cell = Grid->GridToWorld(FIntPoint(CellX, CellY));
+		TargetLocation = FVector(Cell.X, Cell.Y, GetActorLocation().Z);
+	}
+	TargetZoomLength = FMath::Clamp(Zoom, MinZoomLength, MaxZoomLength);
+	TargetPitch = FMath::Clamp(Pitch, MinPitch, MaxPitch);
+	TargetYaw = Yaw;
 }

@@ -70,6 +70,13 @@ public:
 	float RotationInterpSpeed = 14.0f;
 
 protected:
+	/**
+	 * Console: frames the camera on a grid cell. WindwardCam 20 15 4000 -50 30 = look at cell (20,15), arm 4000, pitch -50, yaw 30.
+	 * Handy for lining up recording shots.
+	 */
+	UFUNCTION(Exec, BlueprintCallable, Category = "Camera")
+	void WindwardCam(int32 CellX, int32 CellY, float Zoom = 4000.0f, float Pitch = -50.0f, float Yaw = 0.0f);
+
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaTime) override;
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;

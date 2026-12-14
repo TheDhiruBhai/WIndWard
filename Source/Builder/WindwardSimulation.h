@@ -492,6 +492,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Road Grid")
 	bool bRoadDrivenGrid = true;
 
+	/** Buildings without a Mesh get a low-poly model built from basic shapes (off = plain coloured boxes). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Road Grid")
+	bool bLowPolyPlaceholders = true;
+
 	/** Draws the road-side cells as tiles, tinted by zone. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Road Grid")
 	bool bShowRoadGrid = true;
