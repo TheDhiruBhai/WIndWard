@@ -1,5 +1,6 @@
 #include "GridManager.h"
 
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/StaticMesh.h"
@@ -26,11 +27,19 @@ AGridManager::AGridManager()
 	GroundPlaneMesh->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
 	GroundPlaneMesh->SetCollisionResponseToChannel(ECC_WorldStatic, ECR_Block);
 	GroundPlaneMesh->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
+	GroundPlaneMesh->SetVisibility(false);
+	GroundPlaneMesh->SetHiddenInGame(true);
+
+	NonRoadGroundISM = CreateDefaultSubobject<UInstancedStaticMeshComponent>(TEXT("NonRoadGroundISM"));
+	NonRoadGroundISM->SetupAttachment(SceneRoot);
+	NonRoadGroundISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	NonRoadGroundISM->SetCastShadow(false);
 
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> PlaneMeshFinder(TEXT("/Engine/BasicShapes/Plane.Plane"));
 	if (PlaneMeshFinder.Succeeded())
 	{
 		GroundPlaneMesh->SetStaticMesh(PlaneMeshFinder.Object);
+		NonRoadGroundISM->SetStaticMesh(PlaneMeshFinder.Object);
 	}
 }
 
@@ -86,15 +95,21 @@ void AGridManager::UpdateGroundPlane()
 	const float ScaleY = (static_cast<float>(GridSizeY) * TileSize) / 100.0f;
 	GroundPlaneMesh->SetRelativeLocation(FVector::ZeroVector);
 	GroundPlaneMesh->SetRelativeScale3D(FVector(ScaleX, ScaleY, 1.0f));
+	GroundPlaneMesh->SetMaterial(0, nullptr);
+	GroundPlaneMesh->SetVisibility(false);
+	GroundPlaneMesh->SetHiddenInGame(true);
 
-	if (!GroundMaterial)
+	if (NonRoadGroundISM)
 	{
-		GroundMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/CityBuilder/Materials/M_GridGround.M_GridGround"));
-	}
+		if (!GroundMaterial)
+		{
+			GroundMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/CityBuilder/Materials/M_GridGround.M_GridGround"));
+		}
 
-	if (GroundMaterial)
-	{
-		GroundPlaneMesh->SetMaterial(0, GroundMaterial);
+		if (GroundMaterial)
+		{
+			NonRoadGroundISM->SetMaterial(0, GroundMaterial);
+		}
 	}
 }
 

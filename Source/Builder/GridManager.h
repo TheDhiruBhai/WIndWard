@@ -5,6 +5,7 @@
 #include "GridManager.generated.h"
 
 class UStaticMeshComponent;
+class UInstancedStaticMeshComponent;
 class UMaterialInterface;
 
 UCLASS(Blueprintable)
@@ -44,6 +45,9 @@ public:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Grid|Components")
 	TObjectPtr<UStaticMeshComponent> GroundPlaneMesh;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Grid|Components")
+	TObjectPtr<UInstancedStaticMeshComponent> NonRoadGroundISM;
 
 	UFUNCTION(BlueprintPure, Category = "Grid")
 	FIntPoint WorldToGrid(FVector WorldLocation) const;

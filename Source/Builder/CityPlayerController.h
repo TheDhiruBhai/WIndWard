@@ -15,13 +15,13 @@ class UWindwardBuildingData;
 UENUM(BlueprintType)
 enum class EPlacementMode : uint8
 {
+	Inspect      UMETA(DisplayName = "Select / Inspect"),
 	Building     UMETA(DisplayName = "Building Placement"),
 	Road         UMETA(DisplayName = "Road Placement"),
 	PowerLine    UMETA(DisplayName = "Power Line"),
 	ZoneHomes    UMETA(DisplayName = "Homes Zone"),
 	ZoneIndustry UMETA(DisplayName = "Industry Zone"),
-	Bulldoze     UMETA(DisplayName = "Bulldoze"),
-	Inspect      UMETA(DisplayName = "Select / Inspect")
+	Bulldoze     UMETA(DisplayName = "Bulldoze")
 };
 
 UCLASS(Blueprintable)
@@ -33,7 +33,7 @@ public:
 	ACityPlayerController();
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Placement")
-	EPlacementMode CurrentMode = EPlacementMode::Building;
+	EPlacementMode CurrentMode = EPlacementMode::Inspect;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Placement|Assets")
 	TObjectPtr<UStaticMesh> BuildingMesh;
@@ -171,6 +171,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Windward")
 	void ToggleGameUI();
 
+	/** F9: resets the demo back to the smoky starting town. */
+	UFUNCTION(BlueprintCallable, Category = "Windward")
+	void ResetDemoTown();
+
+	/** F10: places 2 wind turbines and 1 solar plant and closes the coal plant. */
+	UFUNCTION(BlueprintCallable, Category = "Windward")
+	void DemoCleanEnergy();
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaTime) override;
@@ -179,6 +187,7 @@ protected:
 private:
 	void EnsureAssetsLoaded();
 	void EnsureGhostBuildingActor();
+	void ResetActiveDrags();
 	bool TraceCursorToGround(FVector& OutHitLocation) const;
 	void UpdateBuildingPreview(const FVector& GroundLocation);
 	void UpdateRoadPreview(const FVector& GroundLocation);

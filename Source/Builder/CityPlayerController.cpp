@@ -90,6 +90,8 @@ void ACityPlayerController::SetupInputComponent()
 	InputComponent->BindKey(EKeys::Zero, IE_Pressed, this, &ACityPlayerController::SelectInspectMode);
 	InputComponent->BindKey(EKeys::O, IE_Pressed, this, &ACityPlayerController::CycleOverlay);
 	InputComponent->BindKey(EKeys::G, IE_Pressed, this, &ACityPlayerController::ToggleGoalsPanel);
+	InputComponent->BindKey(EKeys::F9, IE_Pressed, this, &ACityPlayerController::ResetDemoTown);
+	InputComponent->BindKey(EKeys::F10, IE_Pressed, this, &ACityPlayerController::DemoCleanEnergy);
 }
 
 void ACityPlayerController::EnsureAssetsLoaded()
@@ -151,13 +153,13 @@ void ACityPlayerController::EnsureGhostBuildingActor()
 
 void ACityPlayerController::SelectBuildingMode()
 {
-	CancelRoadDrag();
+	ResetActiveDrags();
 	CurrentMode = EPlacementMode::Building;
 }
 
 void ACityPlayerController::SelectRoadMode()
 {
-	bIsDraggingArea = false;
+	ResetActiveDrags();
 	CurrentMode = EPlacementMode::Road;
 	if (GhostBuildingActor)
 	{
@@ -165,7 +167,7 @@ void ACityPlayerController::SelectRoadMode()
 	}
 }
 
-void ACityPlayerController::CancelRoadDrag()
+void ACityPlayerController::ResetActiveDrags()
 {
 	bIsDraggingArea = false;
 	if (bIsDraggingRoad)
@@ -178,6 +180,17 @@ void ACityPlayerController::CancelRoadDrag()
 		RoadPreviewMID = nullptr;
 		bIsDraggingRoad = false;
 	}
+}
+
+void ACityPlayerController::CancelRoadDrag()
+{
+	ResetActiveDrags();
+	CurrentMode = EPlacementMode::Inspect;
+	if (GhostBuildingActor)
+	{
+		GhostBuildingActor->SetActorHiddenInGame(true);
+	}
+	ClearPlumePreview();
 }
 
 bool ACityPlayerController::TraceCursorToGround(FVector& OutHitLocation) const
@@ -536,7 +549,7 @@ void ACityPlayerController::HandleLeftClick()
 				if (Simulation->GetBuildingAt(Cell, Existing))
 				{
 					ShowMessage(TEXT("A road can't go through a building."));
-					CancelRoadDrag();
+					ResetActiveDrags();
 					return;
 				}
 				NewCells += Simulation->HasRoad(Cell) ? 0 : 1;
@@ -544,7 +557,7 @@ void ACityPlayerController::HandleLeftClick()
 			if (Simulation->GetMetrics().Money < NewCells * Simulation->RoadCostPerCell)
 			{
 				ShowMessage(FString::Printf(TEXT("Not enough money: this road costs %d."), NewCells * Simulation->RoadCostPerCell));
-				CancelRoadDrag();
+				ResetActiveDrags();
 				return;
 			}
 			const int32 Built = Simulation->AddRoadCells(OverlappedCells, true, false);
@@ -632,28 +645,28 @@ void ACityPlayerController::SelectBuildingData(UWindwardBuildingData* Data)
 
 void ACityPlayerController::SelectPowerLineMode()
 {
-	CancelRoadDrag();
+	ResetActiveDrags();
 	CurrentMode = EPlacementMode::PowerLine;
 	ShowMessage(TEXT("Power line: click a start cell, then an end cell."), FColor::White);
 }
 
 void ACityPlayerController::SelectHomesZoneMode()
 {
-	CancelRoadDrag();
+	ResetActiveDrags();
 	CurrentMode = EPlacementMode::ZoneHomes;
 	ShowMessage(TEXT("Homes zone: click two corners. Paints the road-side cells."), FColor::White);
 }
 
 void ACityPlayerController::SelectIndustryZoneMode()
 {
-	CancelRoadDrag();
+	ResetActiveDrags();
 	CurrentMode = EPlacementMode::ZoneIndustry;
 	ShowMessage(TEXT("Industry zone: click two corners. Paints the road-side cells."), FColor::White);
 }
 
 void ACityPlayerController::SelectBulldozeMode()
 {
-	CancelRoadDrag();
+	ResetActiveDrags();
 	CurrentMode = EPlacementMode::Bulldoze;
 	ShowMessage(TEXT("Bulldoze: click two corners (or the same cell twice). Removes buildings, roads, power lines and zones."), FColor::White);
 }
@@ -696,7 +709,8 @@ void ACityPlayerController::CycleSpeed()
 	if (Simulation)
 	{
 		const float S = Simulation->GetSpeed();
-		Simulation->SetSpeed(S >= 8.0f ? 1.0f : S * 2.0f);
+		const float Next = (S < 2.0f) ? 4.0f : (S < 6.0f) ? 8.0f : 1.0f;
+		Simulation->SetSpeed(Next);
 		Simulation->SetPaused(false);
 	}
 }
@@ -729,7 +743,18 @@ void ACityPlayerController::HandleAreaClick(const FIntPoint& ClickedCell)
 		const int32 Built = Simulation->AddPowerLineCells(Cells, true);
 		if (Built == 0)
 		{
-			ShowMessage(TEXT("No power line built. Cells may be taken, or money ran out."));
+			bool bAnyRoad = false;
+			for (const FIntPoint& C : Cells)
+			{
+				if (Simulation->HasRoad(C))
+				{
+					bAnyRoad = true;
+					break;
+				}
+			}
+			ShowMessage(bAnyRoad
+				? TEXT("No power line built. Road cells may already have power lines, or money ran out.")
+				: TEXT("Power lines can only be placed on roads."));
 		}
 		return;
 	}
@@ -862,6 +887,75 @@ void ACityPlayerController::ToggleGameUI()
 	}
 }
 
+void ACityPlayerController::ResetDemoTown()
+{
+	if (!Simulation)
+	{
+		return;
+	}
+	ResetActiveDrags();
+	SelectedBuildingId = INDEX_NONE;
+	Simulation->ResetToStartingTown();
+	ShowMessage(TEXT("Demo reset to starting town."), FColor(160, 220, 255));
+}
+
+void ACityPlayerController::DemoCleanEnergy()
+{
+	if (!Simulation || !GridManager)
+	{
+		return;
+	}
+	UWindwardBuildingData* WindData = nullptr;
+	UWindwardBuildingData* SolarData = nullptr;
+	for (UWindwardBuildingData* Data : BuildMenu)
+	{
+		if (!Data) continue;
+		if (!WindData && Data->Role == EWindwardRole::Wind) WindData = Data;
+		if (!SolarData && Data->Role == EWindwardRole::Solar) SolarData = Data;
+	}
+
+	auto PlaceOnFreeRoadSide = [&](UWindwardBuildingData* Data) -> bool
+	{
+		if (!Data) return false;
+		const int32 MaxX = GridManager->GridSizeX;
+		const int32 MaxY = GridManager->GridSizeY;
+		for (int32 Y = 0; Y < MaxY; ++Y)
+		{
+			for (int32 X = 0; X < MaxX; ++X)
+			{
+				const FIntPoint Cell(X, Y);
+				FText Reason;
+				if (Simulation->CanPlaceBuilding(Data, Cell, false, Reason, true))
+				{
+					if (Simulation->PlaceBuilding(Data, Cell, false, false) != INDEX_NONE)
+					{
+						return true;
+					}
+				}
+			}
+		}
+		return false;
+	};
+
+	int32 WindPlaced = 0;
+	for (int32 i = 0; i < 2; ++i)
+	{
+		if (PlaceOnFreeRoadSide(WindData)) ++WindPlaced;
+	}
+	const bool bSolarPlaced = PlaceOnFreeRoadSide(SolarData);
+
+	for (const FWindwardBuilding& B : Simulation->GetAllBuildings())
+	{
+		if (B.Data && B.Data->Role == EWindwardRole::CoalPlant && B.bOpen)
+		{
+			Simulation->SetCoalPlantOpen(B.Id, false);
+		}
+	}
+
+	ShowMessage(FString::Printf(TEXT("Clean energy demo: +%d Wind, +%d Solar, Coal closed."), WindPlaced, bSolarPlaced ? 1 : 0),
+		FColor(120, 240, 160));
+}
+
 void ACityPlayerController::ShowMessage(const FString& Text, const FColor& Color) const
 {
 	if (AWindwardHUD* Hud = Cast<AWindwardHUD>(GetHUD()))
@@ -879,7 +973,7 @@ void ACityPlayerController::ShowMessage(const FString& Text, const FColor& Color
 
 void ACityPlayerController::UpdatePlumePreview()
 {
-	if (!bShowPlumePreview || !Simulation || !GridManager || !bHasValidCursorHit)
+	if (!bShowPlumePreview || !Simulation || !GridManager || !bHasValidCursorHit || CurrentMode == EPlacementMode::Inspect)
 	{
 		ClearPlumePreview();
 		return;

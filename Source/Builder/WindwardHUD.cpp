@@ -323,10 +323,20 @@ void AWindwardHUD::DrawTopBar(float S)
 	DrawRect(AccentColor, 0.0f, H - 2.0f * S, Canvas->SizeX, 2.0f * S);
 
 	// Title, date and speed.
+	auto SpeedName = [](float Spd) -> const TCHAR*
+	{
+		if (Spd >= 6.0f) return TEXT("Cheetah");
+		if (Spd >= 2.0f) return TEXT("Llama");
+		return TEXT("Turtle");
+	};
 	float X = 18.0f * S;
 	DrawLabel(TEXT("WINDWARD"), X, 8.0f * S, AccentColor, Small, 1.7f * S);
-	const FString Speed = Simulation->IsPaused() ? TEXT("PAUSED") : FString::Printf(TEXT("x%.0f"), Simulation->GetSpeed());
-	DrawLabel(FString::Printf(TEXT("%s %d   %02d:00   %s"), MonthName(M.Month), M.Year, M.Hour, M.bDaylight ? TEXT("Day") : TEXT("Night")),
+	const float ExactH = Simulation->GetExactHourOfDay();
+	const int32 TotalMins = FMath::FloorToInt(ExactH * 60.0f) % (24 * 60);
+	const int32 DispH = TotalMins / 60;
+	const int32 DispM = TotalMins % 60;
+	const FString Speed = Simulation->IsPaused() ? TEXT("PAUSED") : SpeedName(Simulation->GetSpeed());
+	DrawLabel(FString::Printf(TEXT("%s %d   %02d:%02d   %s"), MonthName(M.Month), M.Year, DispH, DispM, M.bDaylight ? TEXT("Day") : TEXT("Night")),
 		X, 38.0f * S, ColText, Small, 1.0f * S);
 	DrawLabel(Speed, X + 150.0f * S, 38.0f * S, Simulation->IsPaused() ? ColWarn : ColMuted, Small, 1.0f * S);
 	X += 215.0f * S;
@@ -417,7 +427,7 @@ void AWindwardHUD::DrawToolbar(float S)
 
 	struct FTool { const TCHAR* Name; EPlacementMode Mode; };
 	const FTool Tools[] = {
-		{ TEXT("0  Select"), EPlacementMode::Inspect }, { TEXT("1  Build"), EPlacementMode::Building }, { TEXT("2  Road"), EPlacementMode::Road },
+		{ TEXT("Inspect"), EPlacementMode::Inspect }, { TEXT("1  Build"), EPlacementMode::Building }, { TEXT("2  Road"), EPlacementMode::Road },
 		{ TEXT("3  Power line"), EPlacementMode::PowerLine }, { TEXT("4  Homes"), EPlacementMode::ZoneHomes },
 		{ TEXT("5  Industry"), EPlacementMode::ZoneIndustry }, { TEXT("6  Bulldoze"), EPlacementMode::Bulldoze } };
 
@@ -458,7 +468,8 @@ void AWindwardHUD::DrawToolbar(float S)
 	AddButton(X, Y, SW, BH, [PC]() { PC->TogglePause(); });
 	X += SW + Gap;
 	DrawRect(FLinearColor(1, 1, 1, 0.06f), X, Y, SW, BH);
-	DrawLabel(FString::Printf(TEXT("Speed x%.0f"), Simulation->GetSpeed()), X + SW * 0.5f, Y + BH * 0.5f - 8.0f * S, ColText, Small, S, true);
+	const TCHAR* SpeedText = bPaused ? TEXT("PAUSED") : (Simulation->GetSpeed() >= 6.0f ? TEXT("Cheetah") : Simulation->GetSpeed() >= 2.0f ? TEXT("Llama") : TEXT("Turtle"));
+	DrawLabel(SpeedText, X + SW * 0.5f, Y + BH * 0.5f - 8.0f * S, bPaused ? ColWarn : ColText, Small, S, true);
 	AddButton(X, Y, SW, BH, [PC]() { PC->CycleSpeed(); });
 
 	float StatusY = Y - 34.0f * S;
@@ -513,7 +524,7 @@ void AWindwardHUD::DrawToolbar(float S)
 	case EPlacementMode::ZoneHomes: Status = TEXT("Homes zone: click two corners over road-side cells"); break;
 	case EPlacementMode::ZoneIndustry: Status = TEXT("Industry zone: click two corners over road-side cells"); break;
 	case EPlacementMode::Bulldoze: Status = TEXT("Bulldoze: click two corners (or one cell twice).   Esc cancels"); StatusColor = ColWarn; break;
-	case EPlacementMode::Inspect: Status = TEXT("Select: click a building to inspect it and upgrade it.   O info views,  G UN goals"); break;
+	case EPlacementMode::Inspect: Status = TEXT("Inspect: hover a building for details | 1-6: Tools | Esc: Inspect"); break;
 	}
 	float TW = 0.0f, TH = 0.0f;
 	GetTextSize(Status, TW, TH, Small, S);

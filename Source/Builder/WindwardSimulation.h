@@ -5,6 +5,8 @@
 #include "WindwardBuildingData.h"
 #include "WindwardSimulation.generated.h"
 
+class ADirectionalLight;
+class AExponentialHeightFog;
 class AGridManager;
 
 UENUM(BlueprintType)
@@ -340,9 +342,9 @@ public:
 	TObjectPtr<UWindwardBuildingData> GrowFactory;
 
 	// ================= Tuning =================
-	/** Real seconds per in-game hour at 1x speed (design doc: a day lasts 5 seconds). */
+	/** Real seconds per in-game hour at 1x (Turtle) speed (120s = 30s real per 15m in-game). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Time", meta = (ClampMin = "0.01"))
-	float SecondsPerGameHour = 5.0f / 24.0f;
+	float SecondsPerGameHour = 120.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Time", meta = (ClampMin = "1"))
 	int32 DaysPerMonth = 30;
@@ -607,9 +609,9 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Effects")
 	bool bTurbinesFollowWind = true;
 
-	/** New buildings rise out of the ground (seconds; 0 = appear at once). */
+	/** New buildings and roads rise out of the ground (seconds; 0 = appear at once). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Effects", meta = (ClampMin = "0"))
-	float BuildPopSeconds = 0.45f;
+	float BuildPopSeconds = 0.25f;
 
 	/** Debug: brown dots where pollution lands (the HUD and smoke replace them). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Debug")
@@ -668,6 +670,13 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Windward|Time")
 	float GetSpeed() const { return Speed; }
 
+	UFUNCTION(BlueprintPure, Category = "Windward|Time")
+	float GetExactHourOfDay() const { return ExactHourOfDay; }
+
+	/** Resets the town back to the starting town (presentation safety hotkey). */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Debug")
+	void ResetToStartingTown();
+
 	/** Runs the simulation forward instantly (testing and balancing). */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Time")
 	void AdvanceHours(int32 Hours);
@@ -698,6 +707,10 @@ public:
 	/** Removes a road cell (and any power line on it), its mesh, and zones no longer near a road. */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
 	bool RemoveRoadCell(FIntPoint Cell);
+
+	/** Rebuilds NonRoadGroundISM instances so M_GridGround only renders on non-road cells. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
+	void RebuildNonRoadGroundTiles();
 
 	/**
 	 * Road-driven placement: finds the nearest road to Cursor and puts the footprint flush against it, front facing the road.
@@ -839,6 +852,10 @@ private:
 	float OutputNow(const FWindwardBuilding& B, float SunFactor, float WindF) const;
 	void SpawnRoadVisual(const FIntPoint& Cell);
 	void OrientRoadVisual(const FIntPoint& Cell);
+	void SpawnPowerLineVisual(const FIntPoint& Cell);
+	void DestroyPowerLineVisual(const FIntPoint& Cell);
+	void RefreshPowerLineAndNeighbors(const FIntPoint& Cell);
+	void UpdateDayNightAndFog(float DeltaTime);
 	bool SideTouchesRoad(const FIntPoint& Origin, const FIntPoint& Size, const FIntPoint& Dir) const;
 	bool FrontTouchesRoad(const FIntPoint& Origin, const FIntPoint& Size, bool bRotated) const;
 	float ChooseFacingYaw(const FIntPoint& Origin, const FIntPoint& Size, bool bRotated) const;
@@ -846,6 +863,10 @@ private:
 	void UpdateVisual(const FWindwardBuilding& B);
 
 	TMap<FIntPoint, TWeakObjectPtr<AActor>> RoadVisuals;
+	TMap<FIntPoint, TWeakObjectPtr<AActor>> PowerLineVisuals;
+
+	TWeakObjectPtr<ADirectionalLight> CachedSunLight;
+	TWeakObjectPtr<AExponentialHeightFog> CachedHeightFog;
 
 	struct FSmokePuff
 	{
@@ -861,6 +882,7 @@ private:
 	{
 		TWeakObjectPtr<AActor> Actor;
 		float Time = 0.0f;
+		FVector BaseScale = FVector::OneVector;
 	};
 	TArray<FBuildPop> Pops;
 	int32 LastSpinWind = -1;
@@ -927,6 +949,7 @@ private:
 	bool bPaused = false;
 	float Speed = 1.0f;
 	float HourAccumulator = 0.0f;
+	float ExactHourOfDay = 8.5f;
 	int64 TotalHours = 0;
 	bool bNetworkDirty = true;
 	bool bEnvironmentDirty = true;

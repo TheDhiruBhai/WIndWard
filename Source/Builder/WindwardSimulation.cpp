@@ -1,9 +1,13 @@
 #include "WindwardSimulation.h"
 
+#include "Components/ExponentialHeightFogComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/LightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "DrawDebugHelpers.h"
+#include "Engine/DirectionalLight.h"
 #include "Engine/Engine.h"
+#include "Engine/ExponentialHeightFog.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
@@ -12,6 +16,8 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "GameFramework/RotatingMovementComponent.h"
+#include "Particles/ParticleSystem.h"
+#include "Particles/ParticleSystemComponent.h"
 #include "WindwardPlaceholderArt.h"
 #include "WindwardCitizens.h"
 
@@ -21,11 +27,14 @@ namespace
 {
 	const FIntPoint GDirs[4] = { FIntPoint(1, 0), FIntPoint(-1, 0), FIntPoint(0, 1), FIntPoint(0, -1) };
 	const TCHAR* GCubePath = TEXT("/Engine/BasicShapes/Cube.Cube");
+	const TCHAR* GCylinderPath = TEXT("/Engine/BasicShapes/Cylinder.Cylinder");
 	const TCHAR* GPlanePath = TEXT("/Engine/BasicShapes/Plane.Plane");
 	const TCHAR* GSolidMaterialPath = TEXT("/Game/CityBuilder/Materials/M_WW_Flat.M_WW_Flat");
 	const TCHAR* GFallbackSolidMaterialPath = TEXT("/Game/CityBuilder/Materials/M_BuildingSolid.M_BuildingSolid");
+	const TCHAR* GBasicShapeMaterialPath = TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial");
 	const FLinearColor GAsphalt(0.035f, 0.037f, 0.042f, 1.0f);
 	const TCHAR* GRoadMaterialPath = TEXT("/Game/CityBuilder/Materials/M_RoadTile.M_RoadTile");
+	const TCHAR* GCoalSmokeParticlePath = TEXT("/Game/StarterContent/Particles/P_Smoke.P_Smoke");
 
 	int32 Stars(float Progress)
 	{
@@ -115,6 +124,8 @@ void AWindwardSimulation::BeginPlay()
 	Seed = static_cast<uint32>(FMath::Max(1, RandomSeed));
 	Metrics.Money = StartingMoney;
 	TotalHours = StartHour;
+	HourAccumulator = 0.5f;
+	ExactHourOfDay = FMath::Fmod(static_cast<float>(StartHour) + 0.5f, 24.0f);
 
 	// First month's smoke drifts with the prevailing wind at medium strength.
 	TodayWindTowardDegrees = PrevailingWindTowardDegrees;
@@ -182,6 +193,10 @@ void AWindwardSimulation::InitGrid()
 	{
 		UE_LOG(LogTemp, Warning, TEXT("WindwardSimulation: no GridManager in the level. Using a %dx%d grid with no visuals."), Width, Height);
 	}
+	else
+	{
+		RebuildNonRoadGroundTiles();
+	}
 }
 
 void AWindwardSimulation::BuildStartingTown()
@@ -202,6 +217,7 @@ void AWindwardSimulation::BuildStartingTown()
 		}
 		AddRoadCells(Cells, false, Seg.bWithPowerLine);
 	}
+	RebuildNonRoadGroundTiles();
 
 	for (const FWindwardStartingBuilding& S : StartingBuildings)
 	{
@@ -234,6 +250,8 @@ void AWindwardSimulation::Tick(float DeltaTime)
 			++Steps;
 		}
 	}
+	ExactHourOfDay = FMath::Fmod(static_cast<float>(TotalHours % 24) + FMath::Clamp(HourAccumulator, 0.0f, 1.0f), 24.0f);
+	UpdateDayNightAndFog(DeltaTime);
 
 	if (bEnvironmentDirty)
 	{
@@ -274,6 +292,7 @@ void AWindwardSimulation::AdvanceHours(int32 Hours)
 	{
 		StepHour();
 	}
+	ExactHourOfDay = FMath::Fmod(static_cast<float>(TotalHours % 24) + FMath::Clamp(HourAccumulator, 0.0f, 1.0f), 24.0f);
 }
 
 // ============================================================ Building
@@ -420,15 +439,29 @@ bool AWindwardSimulation::RemoveBuilding(int32 BuildingId)
 			SetGridOccupied(FIntPoint(X, Y), false);
 		}
 	}
+	const FIntPoint RemovedOrigin = B.Origin;
+	const FIntPoint RemovedSize = B.Size;
 	if (AActor* Visual = B.Visual.Get())
 	{
 		Visual->Destroy();
 	}
 	Buildings.RemoveAt(Index);
 	RebuildIdIndex();
+	for (int32 Y = RemovedOrigin.Y - 1; Y <= RemovedOrigin.Y + RemovedSize.Y; ++Y)
+	{
+		for (int32 X = RemovedOrigin.X - 1; X <= RemovedOrigin.X + RemovedSize.X; ++X)
+		{
+			const FIntPoint Adj(X, Y);
+			if (HasPowerLine(Adj))
+			{
+				SpawnPowerLineVisual(Adj);
+			}
+		}
+	}
 	bNetworkDirty = true;
 	bEnvironmentDirty = true;
 	bRoadGridDirty = true;
+	RebuildNonRoadGroundTiles();
 	RefreshMetrics();
 	return true;
 }
@@ -463,11 +496,16 @@ int32 AWindwardSimulation::AddRoadCells(const TArray<FIntPoint>& Cells, bool bCh
 		if (bWithPowerLine)
 		{
 			LineLayer.Set(I, 1);
+			RefreshPowerLineAndNeighbors(C);
 		}
 	}
 	bNetworkDirty = true;
 	bEnvironmentDirty = true;
 	bRoadGridDirty = true;
+	if (Built > 0)
+	{
+		RebuildNonRoadGroundTiles();
+	}
 	RefreshMetrics();
 	return Built;
 }
@@ -477,7 +515,7 @@ int32 AWindwardSimulation::AddPowerLineCells(const TArray<FIntPoint>& Cells, boo
 	int32 Built = 0;
 	for (const FIntPoint& C : Cells)
 	{
-		if (!InBounds(C) || CellBuilding.Get(C) != INDEX_NONE || LineLayer.Get(C))
+		if (!InBounds(C) || !HasRoad(C) || CellBuilding.Get(C) != INDEX_NONE || LineLayer.Get(C))
 		{
 			continue;
 		}
@@ -489,6 +527,7 @@ int32 AWindwardSimulation::AddPowerLineCells(const TArray<FIntPoint>& Cells, boo
 		ZoneLayer.Set(C, 0);
 		++Built;
 		SetGridOccupied(C, true);
+		RefreshPowerLineAndNeighbors(C);
 	}
 	bNetworkDirty = true;
 	bRoadGridDirty = true;
@@ -505,11 +544,14 @@ void AWindwardSimulation::ClearCell(FIntPoint Cell)
 	const FIntPoint I = Cell;
 	if (RoadLayer.Get(I))
 	{
-		RoadLayer.Set(I, 0);
+		RemoveRoadCell(Cell);
+		return;
 	}
 	else if (LineLayer.Get(I))
 	{
 		LineLayer.Set(I, 0);
+		DestroyPowerLineVisual(Cell);
+		RefreshPowerLineAndNeighbors(Cell);
 	}
 	else
 	{
@@ -1726,6 +1768,72 @@ void AWindwardSimulation::SpawnVisual(FWindwardBuilding& B)
 	const float Tile = GridManager->TileSize;
 	const FVector Center = GridManager->GridToWorld(B.Origin) + FVector((B.Size.X - 1) * Tile * 0.5f, (B.Size.Y - 1) * Tile * 0.5f, 0.0f);
 
+	auto AttachCoalSmoke = [&](AActor* TargetActor)
+	{
+		if (!TargetActor || B.Data->Role != EWindwardRole::CoalPlant)
+		{
+			return;
+		}
+		UParticleSystem* SmokeSys = LoadObject<UParticleSystem>(nullptr, GCoalSmokeParticlePath);
+		if (!SmokeSys)
+		{
+			return;
+		}
+		USceneComponent* AttachTarget = TargetActor->GetRootComponent();
+		TArray<USceneComponent*> Comps;
+		TargetActor->GetComponents<USceneComponent>(Comps);
+		for (USceneComponent* C : Comps)
+		{
+			if (C && C->ComponentHasTag(WindwardPlaceholderArt::SmokeTag))
+			{
+				AttachTarget = C;
+				break;
+			}
+		}
+		if (UParticleSystemComponent* PSC = NewObject<UParticleSystemComponent>(TargetActor, TEXT("CoalSmokePSC")))
+		{
+			PSC->SetupAttachment(AttachTarget);
+			PSC->SetMobility(EComponentMobility::Movable);
+			PSC->SetTemplate(SmokeSys);
+			if (AttachTarget == TargetActor->GetRootComponent())
+			{
+				const FBoxSphereBounds RootBounds = TargetActor->GetRootComponent()->Bounds;
+				PSC->SetRelativeLocation(FVector(0.0f, 0.0f, RootBounds.BoxExtent.Z > 1.0f ? RootBounds.BoxExtent.Z * 2.0f : 3.25f * Tile));
+			}
+			else
+			{
+				PSC->SetRelativeLocation(FVector::ZeroVector);
+			}
+			PSC->SetWorldScale3D(FVector(4.0f));
+			PSC->SetWorldRotation(FRotator(0.0f, Metrics.SmokeDriftDegrees, 0.0f));
+			PSC->RegisterComponent();
+			TargetActor->AddInstanceComponent(PSC);
+			if (B.bOpen)
+			{
+				PSC->Activate(true);
+			}
+			else
+			{
+				PSC->Deactivate();
+			}
+		}
+	};
+
+	auto RefreshAdjacentPowerLines = [&]()
+	{
+		for (int32 Y = B.Origin.Y - 1; Y <= B.Origin.Y + B.Size.Y; ++Y)
+		{
+			for (int32 X = B.Origin.X - 1; X <= B.Origin.X + B.Size.X; ++X)
+			{
+				const FIntPoint Adj(X, Y);
+				if (HasPowerLine(Adj))
+				{
+					SpawnPowerLineVisual(Adj);
+				}
+			}
+		}
+	};
+
 	UStaticMesh* Mesh = B.Data->Mesh;
 	const bool bPlaceholder = Mesh == nullptr;
 
@@ -1739,7 +1847,9 @@ void AWindwardSimulation::SpawnVisual(FWindwardBuilding& B)
 			Model->SetActorLabel(FString::Printf(TEXT("WW_%s_%d"), *B.Data->GetName(), B.Id));
 #endif
 			B.Visual = Model;
+			AttachCoalSmoke(Model);
 			UpdateVisual(B);
+			RefreshAdjacentPowerLines();
 			if (B.Data->Role == EWindwardRole::Wind)
 			{
 				LastSpinWind = -1;   // set the new turbine's speed on the next tick
@@ -1750,8 +1860,8 @@ void AWindwardSimulation::SpawnVisual(FWindwardBuilding& B)
 			}
 			else if (BuildPopSeconds > 0.0f && bStartingTownPlaced)
 			{
-				Model->SetActorScale3D(FVector(1.0f, 1.0f, 0.02f));
-				Pops.Add({ Model, 0.0f });
+				Model->SetActorScale3D(FVector(1.0f, 1.0f, 0.05f));
+				Pops.Add({ Model, 0.0f, FVector::OneVector });
 			}
 			return;
 		}
@@ -1766,16 +1876,27 @@ void AWindwardSimulation::SpawnVisual(FWindwardBuilding& B)
 	}
 
 	FTransform Xform;
+	FVector BaseScale = FVector::OneVector;
 	if (bPlaceholder)
 	{
 		const float H = B.Data->PlaceholderHeight * Tile;
-		Xform = FTransform(FRotator::ZeroRotator, Center + FVector(0.0f, 0.0f, H * 0.5f),
-			FVector(B.Size.X * Tile * 0.9f / 100.0f, B.Size.Y * Tile * 0.9f / 100.0f, H / 100.0f));
+		BaseScale = FVector(B.Size.X * Tile * 0.9f / 100.0f, B.Size.Y * Tile * 0.9f / 100.0f, H / 100.0f);
+		Xform = FTransform(FRotator::ZeroRotator, Center + FVector(0.0f, 0.0f, H * 0.5f), BaseScale);
 	}
 	else
 	{
-		// Art rule from the design doc: pivot at footprint centre, front edge facing +X. FacingYaw turns the front to the road.
-		Xform = FTransform(FRotator(0.0f, B.FacingYaw, 0.0f), Center, FVector::OneVector);
+		// Auto-fit custom FBX/StaticMesh to B.Size * Tile with lowest Z flush at Z = 0.
+		const FBoxSphereBounds Bounds = Mesh->GetBounds();
+		const FVector MeshSize = Bounds.BoxExtent * 2.0f;
+		const bool bSwappedYaw = FMath::IsNearlyEqual(FMath::Abs(FMath::Sin(FMath::DegreesToRadians(B.FacingYaw))), 1.0f, 0.1f);
+		const float AvailX = (bSwappedYaw ? B.Size.Y : B.Size.X) * Tile * 0.90f;
+		const float AvailY = (bSwappedYaw ? B.Size.X : B.Size.Y) * Tile * 0.90f;
+		const float UniformScale = FMath::Min(AvailX / FMath::Max(MeshSize.X, 0.01f), AvailY / FMath::Max(MeshSize.Y, 0.01f));
+		BaseScale = FVector(UniformScale);
+		const FRotator YawRot(0.0f, B.FacingYaw, 0.0f);
+		const FVector LocalMinOffset(-Bounds.Origin.X, -Bounds.Origin.Y, -(Bounds.Origin.Z - Bounds.BoxExtent.Z));
+		const FVector FinalLoc = Center + YawRot.RotateVector(LocalMinOffset) * UniformScale;
+		Xform = FTransform(YawRot, FinalLoc, BaseScale);
 	}
 
 	FActorSpawnParameters Params;
@@ -1798,26 +1919,56 @@ void AWindwardSimulation::SpawnVisual(FWindwardBuilding& B)
 		MeshComp->SetCollisionResponseToAllChannels(ECR_Block);
 		MeshComp->SetCollisionResponseToChannel(ECC_Visibility, ECR_Ignore);
 
-		UMaterialInterface* Mat = B.Data->Material ? B.Data->Material.Get() : LoadObject<UMaterialInterface>(nullptr, GSolidMaterialPath);
-		if (!Mat)
+		if (!bPlaceholder && !B.Data->Material)
 		{
-			Mat = LoadObject<UMaterialInterface>(nullptr, GFallbackSolidMaterialPath);
-		}
-		if (Mat)
-		{
-			if (bPlaceholder)
+			UMaterialInterface* TintMat = LoadObject<UMaterialInterface>(nullptr, GSolidMaterialPath);
+			if (!TintMat)
 			{
-				MeshComp->CreateAndSetMaterialInstanceDynamicFromMaterial(0, Mat);
+				TintMat = LoadObject<UMaterialInterface>(nullptr, GBasicShapeMaterialPath);
 			}
-			else
+			if (TintMat)
 			{
-				MeshComp->SetMaterial(0, Mat);
+				const int32 NumMats = FMath::Max(1, MeshComp->GetNumMaterials());
+				for (int32 Slot = 0; Slot < NumMats; ++Slot)
+				{
+					if (UMaterialInstanceDynamic* MID = MeshComp->CreateAndSetMaterialInstanceDynamicFromMaterial(Slot, TintMat))
+					{
+						MID->SetVectorParameterValue(TEXT("Color"), B.Data->GetCategoryColor());
+						MID->SetVectorParameterValue(TEXT("BaseColor"), B.Data->GetCategoryColor());
+					}
+				}
+			}
+		}
+		else
+		{
+			UMaterialInterface* Mat = B.Data->Material ? B.Data->Material.Get() : LoadObject<UMaterialInterface>(nullptr, GSolidMaterialPath);
+			if (!Mat)
+			{
+				Mat = LoadObject<UMaterialInterface>(nullptr, GFallbackSolidMaterialPath);
+			}
+			if (Mat)
+			{
+				if (bPlaceholder)
+				{
+					MeshComp->CreateAndSetMaterialInstanceDynamicFromMaterial(0, Mat);
+				}
+				else
+				{
+					MeshComp->SetMaterial(0, Mat);
+				}
 			}
 		}
 	}
 
 	B.Visual = Actor;
+	AttachCoalSmoke(Actor);
 	UpdateVisual(B);
+	RefreshAdjacentPowerLines();
+	if (BuildPopSeconds > 0.0f && bStartingTownPlaced)
+	{
+		Actor->SetActorScale3D(FVector(BaseScale.X, BaseScale.Y, BaseScale.Z * 0.05f));
+		Pops.Add({ Actor, 0.0f, BaseScale });
+	}
 }
 
 void AWindwardSimulation::UpdateVisual(const FWindwardBuilding& B)
@@ -1831,6 +1982,23 @@ void AWindwardSimulation::UpdateVisual(const FWindwardBuilding& B)
 	const FLinearColor Grey(0.35f, 0.33f, 0.31f);
 
 	UpdateRooftopSolarVisual(B);
+	if (B.Data->Role == EWindwardRole::CoalPlant)
+	{
+		if (UParticleSystemComponent* PSC = Actor->FindComponentByClass<UParticleSystemComponent>())
+		{
+			if (B.bOpen)
+			{
+				if (!PSC->IsActive())
+				{
+					PSC->Activate(true);
+				}
+			}
+			else
+			{
+				PSC->Deactivate();
+			}
+		}
+	}
 	const bool bOverlayTint = Overlay == EWindwardOverlay::Power || Overlay == EWindwardOverlay::Happiness;
 
 	// Low-poly placeholder: every part remembers its own colour. Body parts go grey when run-down / closed;
@@ -1896,7 +2064,9 @@ void AWindwardSimulation::SpawnRoadVisual(const FIntPoint& Cell)
 		}
 	}
 	const float Tile = GridManager->TileSize;
-	const FTransform Xform(FRotator::ZeroRotator, GridManager->GridToWorld(Cell) + FVector(0.0f, 0.0f, 2.0f), FVector(Tile / 100.0f, Tile / 100.0f, 1.0f));
+	const FVector BaseScale(Tile / 100.0f, Tile / 100.0f, 1.0f);
+	const FVector SpawnLoc = GridManager->GridToWorld(Cell) + FVector(0.0f, 0.0f, 2.0f);
+	const FTransform Xform(FRotator::ZeroRotator, SpawnLoc, BaseScale);
 	FActorSpawnParameters Params;
 	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	if (AStaticMeshActor* Road = World->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), Xform, Params))
@@ -1925,6 +2095,11 @@ void AWindwardSimulation::SpawnRoadVisual(const FIntPoint& Cell)
 		Road->SetActorLabel(FString::Printf(TEXT("WW_Road_%d_%d"), Cell.X, Cell.Y));
 #endif
 		RoadVisuals.Add(Cell, Road);
+		if (BuildPopSeconds > 0.0f && bStartingTownPlaced)
+		{
+			Road->SetActorScale3D(FVector(BaseScale.X, BaseScale.Y, BaseScale.Z * 0.05f));
+			Pops.Add({ Road, 0.0f, BaseScale });
+		}
 	}
 }
 
@@ -1950,6 +2125,8 @@ bool AWindwardSimulation::RemoveRoadCell(FIntPoint Cell)
 	}
 	RoadLayer.Set(Cell, 0);
 	LineLayer.Set(Cell, 0);
+	DestroyPowerLineVisual(Cell);
+	RefreshPowerLineAndNeighbors(Cell);
 	if (TWeakObjectPtr<AActor>* Found = RoadVisuals.Find(Cell))
 	{
 		if (AActor* Road = Found->Get())
@@ -1984,8 +2161,37 @@ bool AWindwardSimulation::RemoveRoadCell(FIntPoint Cell)
 	bNetworkDirty = true;
 	bEnvironmentDirty = true;
 	bRoadGridDirty = true;
+	RebuildNonRoadGroundTiles();
 	RefreshMetrics();
 	return true;
+}
+
+void AWindwardSimulation::RebuildNonRoadGroundTiles()
+{
+	if (!GridManager || !GridManager->NonRoadGroundISM)
+	{
+		return;
+	}
+
+	UInstancedStaticMeshComponent* ISM = GridManager->NonRoadGroundISM;
+	ISM->ClearInstances();
+
+	const float GroundZ = GridManager->GetGroundZ();
+	const FVector TileScale(GridManager->TileSize / 100.0f, GridManager->TileSize / 100.0f, 1.0f);
+
+	for (int32 Y = 0; Y < GridManager->GridSizeY; ++Y)
+	{
+		for (int32 X = 0; X < GridManager->GridSizeX; ++X)
+		{
+			const FIntPoint Cell(X, Y);
+			if (!HasRoad(Cell))
+			{
+				FVector Center = GridManager->GridToWorld(Cell);
+				Center.Z = GroundZ + 1.5f;
+				ISM->AddInstance(FTransform(FRotator::ZeroRotator, Center, TileScale), true);
+			}
+		}
+	}
 }
 
 bool AWindwardSimulation::SideTouchesRoad(const FIntPoint& Origin, const FIntPoint& Size, const FIntPoint& Dir) const
@@ -2362,11 +2568,25 @@ void AWindwardSimulation::UpdateSmoke(float DeltaTime)
 			}
 			TArray<USceneComponent*> Comps;
 			Visual->GetComponents<USceneComponent>(Comps);
+			if (B.Data->Role == EWindwardRole::CoalPlant)
+			{
+				for (USceneComponent* C : Comps)
+				{
+					if (UParticleSystemComponent* PSC = Cast<UParticleSystemComponent>(C))
+					{
+						PSC->SetWorldRotation(FRotator(0.0f, Metrics.SmokeDriftDegrees, 0.0f));
+					}
+				}
+			}
 			for (USceneComponent* C : Comps)
 			{
 				const bool bSmoke = C->ComponentHasTag(WindwardPlaceholderArt::SmokeTag);
 				const bool bSteam = C->ComponentHasTag(WindwardPlaceholderArt::SteamTag);
 				if (!bSmoke && !bSteam)
+				{
+					continue;
+				}
+				if (bSmoke && B.Data->Role == EWindwardRole::CoalPlant)
 				{
 					continue;
 				}
@@ -2434,13 +2654,339 @@ void AWindwardSimulation::UpdatePops(float DeltaTime)
 		// Ease out with a little overshoot.
 		const float C1 = 1.70158f, C3 = C1 + 1.0f;
 		const float E = 1.0f + C3 * FMath::Pow(T - 1.0f, 3.0f) + C1 * FMath::Pow(T - 1.0f, 2.0f);
-		A->SetActorScale3D(FVector(1.0f, 1.0f, FMath::Max(0.02f, E)));
+		const float ZFactor = FMath::Max(0.05f, E);
+		A->SetActorScale3D(FVector(Pop.BaseScale.X, Pop.BaseScale.Y, Pop.BaseScale.Z * ZFactor));
 		if (T >= 1.0f)
 		{
-			A->SetActorScale3D(FVector::OneVector);
+			A->SetActorScale3D(Pop.BaseScale);
 			Pops.RemoveAtSwap(i);
 		}
 	}
+}
+
+void AWindwardSimulation::DestroyPowerLineVisual(const FIntPoint& Cell)
+{
+	if (TWeakObjectPtr<AActor>* Found = PowerLineVisuals.Find(Cell))
+	{
+		if (AActor* Actor = Found->Get())
+		{
+			Actor->Destroy();
+		}
+		PowerLineVisuals.Remove(Cell);
+	}
+}
+
+void AWindwardSimulation::RefreshPowerLineAndNeighbors(const FIntPoint& Cell)
+{
+	if (HasPowerLine(Cell) && HasRoad(Cell))
+	{
+		SpawnPowerLineVisual(Cell);
+	}
+	else
+	{
+		DestroyPowerLineVisual(Cell);
+	}
+	for (const FIntPoint& D : GDirs)
+	{
+		const FIntPoint N = Cell + D;
+		if (HasPowerLine(N) && HasRoad(N))
+		{
+			SpawnPowerLineVisual(N);
+		}
+	}
+}
+
+void AWindwardSimulation::SpawnPowerLineVisual(const FIntPoint& Cell)
+{
+	UWorld* World = GetWorld();
+	if (!World || !GridManager || !HasPowerLine(Cell) || !HasRoad(Cell))
+	{
+		return;
+	}
+	DestroyPowerLineVisual(Cell);
+
+	const float Tile = GridManager->TileSize;
+	const float PoleHeight = 0.85f * Tile;
+
+	auto GetPoleBaseAndPerp = [&](const FIntPoint& C, FVector& OutBase, FIntPoint& OutPerp)
+	{
+		const bool bRoadX = HasRoad(C + FIntPoint(1, 0)) || HasRoad(C - FIntPoint(1, 0));
+		const bool bRoadY = HasRoad(C + FIntPoint(0, 1)) || HasRoad(C - FIntPoint(0, 1));
+		const FIntPoint Perp = (bRoadY && !bRoadX) ? FIntPoint(1, 0) : FIntPoint(0, 1);
+		OutPerp = Perp;
+		FIntPoint Side = Perp;
+		if (CellBuilding.Get(C + Perp) != INDEX_NONE)
+		{
+			Side = Perp;
+		}
+		else if (CellBuilding.Get(C - Perp) != INDEX_NONE)
+		{
+			Side = FIntPoint(-Perp.X, -Perp.Y);
+		}
+		OutBase = GridManager->GridToWorld(C) + FVector(Side.X, Side.Y, 0.0f) * (0.42f * Tile);
+	};
+
+	FVector PoleBase = FVector::ZeroVector;
+	FIntPoint PerpAxis = FIntPoint(0, 1);
+	GetPoleBaseAndPerp(Cell, PoleBase, PerpAxis);
+	const FVector PoleTop = PoleBase + FVector(0.0f, 0.0f, PoleHeight);
+
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AActor* Actor = World->SpawnActor<AActor>(AActor::StaticClass(), FTransform(FRotator::ZeroRotator, PoleBase), Params);
+	if (!Actor)
+	{
+		return;
+	}
+	USceneComponent* Root = NewObject<USceneComponent>(Actor, TEXT("Root"));
+	Root->SetMobility(EComponentMobility::Movable);
+	Actor->SetRootComponent(Root);
+	Root->RegisterComponent();
+	Actor->AddInstanceComponent(Root);
+
+	UMaterialInterface* FlatMat = LoadObject<UMaterialInterface>(nullptr, GSolidMaterialPath);
+	if (!FlatMat)
+	{
+		FlatMat = LoadObject<UMaterialInterface>(nullptr, GBasicShapeMaterialPath);
+	}
+	UStaticMesh* CubeMesh = LoadObject<UStaticMesh>(nullptr, GCubePath);
+	UStaticMesh* CylMesh = LoadObject<UStaticMesh>(nullptr, GCylinderPath);
+
+	// 1. Roadside utility pole
+	if (UStaticMeshComponent* PoleComp = NewObject<UStaticMeshComponent>(Actor, TEXT("Pole")))
+	{
+		PoleComp->SetupAttachment(Root);
+		PoleComp->SetMobility(EComponentMobility::Movable);
+		PoleComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		PoleComp->SetCastShadow(false);
+		if (CylMesh)
+		{
+			PoleComp->SetStaticMesh(CylMesh);
+			const float RadiusScale = (0.05f * Tile) / 100.0f;
+			PoleComp->SetRelativeScale3D(FVector(RadiusScale, RadiusScale, PoleHeight / 100.0f));
+			PoleComp->SetRelativeLocation(FVector(0.0f, 0.0f, PoleHeight * 0.5f));
+			if (FlatMat)
+			{
+				if (UMaterialInstanceDynamic* MID = PoleComp->CreateAndSetMaterialInstanceDynamicFromMaterial(0, FlatMat))
+				{
+					MID->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.18f, 0.14f, 0.10f, 1.0f));
+				}
+			}
+		}
+		PoleComp->RegisterComponent();
+		Actor->AddInstanceComponent(PoleComp);
+	}
+
+	auto AddWire = [&](const FVector& WorldA, const FVector& WorldB, const TCHAR* CompName)
+	{
+		if (!CubeMesh) return;
+		const FVector Delta = WorldB - WorldA;
+		const float Dist = Delta.Size();
+		if (Dist < 1.0f) return;
+		if (UStaticMeshComponent* Wire = NewObject<UStaticMeshComponent>(Actor, CompName))
+		{
+			Wire->SetupAttachment(Root);
+			Wire->SetMobility(EComponentMobility::Movable);
+			Wire->SetStaticMesh(CubeMesh);
+			Wire->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Wire->SetCastShadow(false);
+			Wire->SetWorldLocation((WorldA + WorldB) * 0.5f);
+			Wire->SetWorldRotation(Delta.Rotation());
+			const float Thick = (0.012f * Tile) / 100.0f;
+			Wire->SetWorldScale3D(FVector(Dist / 100.0f, Thick, Thick));
+			if (FlatMat)
+			{
+				if (UMaterialInstanceDynamic* MID = Wire->CreateAndSetMaterialInstanceDynamicFromMaterial(0, FlatMat))
+				{
+					MID->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.08f, 0.08f, 0.09f, 1.0f));
+				}
+			}
+			Wire->RegisterComponent();
+			Actor->AddInstanceComponent(Wire);
+		}
+	};
+
+	// 2. Overhead wire segments to adjacent +X and +Y roadside poles along the road
+	const FIntPoint WireDirs[2] = { FIntPoint(1, 0), FIntPoint(0, 1) };
+	for (int32 i = 0; i < 2; ++i)
+	{
+		const FIntPoint N = Cell + WireDirs[i];
+		if (HasPowerLine(N) && HasRoad(N))
+		{
+			FVector NBase = FVector::ZeroVector;
+			FIntPoint NPerp = FIntPoint::ZeroValue;
+			GetPoleBaseAndPerp(N, NBase, NPerp);
+			AddWire(PoleTop, NBase + FVector(0.0f, 0.0f, PoleHeight), i == 0 ? TEXT("WireX") : TEXT("WireY"));
+		}
+	}
+
+	// 3. Service-drop wires to adjacent buildings on the left or right of this road cell
+	const FIntPoint Sides[2] = { PerpAxis, FIntPoint(-PerpAxis.X, -PerpAxis.Y) };
+	for (int32 i = 0; i < 2; ++i)
+	{
+		const FIntPoint Adj = Cell + Sides[i];
+		if (CellBuilding.Get(Adj) != INDEX_NONE)
+		{
+			const FVector BuildingDrop = GridManager->GridToWorld(Adj) + FVector(0.0f, 0.0f, PoleHeight * 0.55f);
+			AddWire(PoleTop, BuildingDrop, i == 0 ? TEXT("ServiceDropA") : TEXT("ServiceDropB"));
+		}
+	}
+
+#if WITH_EDITOR
+	Actor->SetActorLabel(FString::Printf(TEXT("WW_PowerLine_%d_%d"), Cell.X, Cell.Y));
+#endif
+	PowerLineVisuals.Add(Cell, Actor);
+}
+
+void AWindwardSimulation::UpdateDayNightAndFog(float DeltaTime)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	if (!CachedSunLight.IsValid())
+	{
+		CachedSunLight = Cast<ADirectionalLight>(UGameplayStatics::GetActorOfClass(World, ADirectionalLight::StaticClass()));
+		if (CachedSunLight.IsValid())
+		{
+			if (USceneComponent* Root = CachedSunLight->GetRootComponent())
+			{
+				Root->SetMobility(EComponentMobility::Movable);
+			}
+		}
+	}
+
+	if (!CachedHeightFog.IsValid())
+	{
+		CachedHeightFog = Cast<AExponentialHeightFog>(UGameplayStatics::GetActorOfClass(World, AExponentialHeightFog::StaticClass()));
+	}
+
+	if (ADirectionalLight* Sun = CachedSunLight.Get())
+	{
+		float TargetPitch = -35.0f;
+		FLinearColor TargetColor(0.32f, 0.48f, 0.95f);
+		float TargetIntensity = 1.1f;
+
+		const float H = ExactHourOfDay;
+		if (H >= 6.0f && H < 10.0f)
+		{
+			const float Alpha = (H - 6.0f) / 4.0f;
+			TargetPitch = FMath::Lerp(-6.0f, -38.0f, Alpha);
+			TargetColor = FLinearColor(1.0f, 0.76f, 0.48f);
+			TargetIntensity = FMath::Lerp(2.5f, 7.0f, Alpha);
+		}
+		else if (H >= 10.0f && H < 15.0f)
+		{
+			const float Alpha = (H - 10.0f) / 5.0f;
+			TargetPitch = FMath::Lerp(-38.0f, -68.0f, Alpha);
+			TargetColor = FLinearColor(1.0f, 0.98f, 0.94f);
+			TargetIntensity = 8.5f;
+		}
+		else if (H >= 15.0f && H < 18.5f)
+		{
+			const float Alpha = (H - 15.0f) / 3.5f;
+			TargetPitch = FMath::Lerp(-38.0f, -4.0f, Alpha);
+			TargetColor = FLinearColor(1.0f, 0.56f, 0.28f);
+			TargetIntensity = FMath::Lerp(7.0f, 2.0f, Alpha);
+		}
+
+		const FRotator CurRot = Sun->GetActorRotation();
+		const FRotator TargetRot(TargetPitch, CurRot.Yaw, CurRot.Roll);
+		Sun->SetActorRotation(FMath::RInterpTo(CurRot, TargetRot, DeltaTime, 2.0f));
+
+		if (ULightComponent* LightComp = Sun->GetLightComponent())
+		{
+			LightComp->SetLightColor(FMath::CInterpTo(LightComp->GetLightColor(), TargetColor, DeltaTime, 2.0f));
+			LightComp->SetIntensity(FMath::FInterpTo(LightComp->Intensity, TargetIntensity, DeltaTime, 2.0f));
+		}
+	}
+
+	if (AExponentialHeightFog* Fog = CachedHeightFog.Get())
+	{
+		if (UExponentialHeightFogComponent* FogComp = Fog->GetComponent())
+		{
+			bool bCoalOpen = false;
+			for (const FWindwardBuilding& B : Buildings)
+			{
+				if (B.Data && B.Data->Role == EWindwardRole::CoalPlant && B.bOpen)
+				{
+					bCoalOpen = true;
+					break;
+				}
+			}
+			const float TargetDensity = bCoalOpen ? 0.042f : 0.002f;
+			const FLinearColor TargetFogColor = bCoalOpen ? FLinearColor(0.32f, 0.25f, 0.19f) : FLinearColor(0.45f, 0.68f, 0.95f);
+			FogComp->SetFogDensity(FMath::FInterpTo(FogComp->FogDensity, TargetDensity, DeltaTime, 1.5f));
+			FogComp->SetFogInscatteringColor(FMath::CInterpTo(FogComp->FogInscatteringLuminance, TargetFogColor, DeltaTime, 1.5f));
+		}
+	}
+}
+
+void AWindwardSimulation::ResetToStartingTown()
+{
+	for (const FWindwardBuilding& B : Buildings)
+	{
+		if (AActor* Visual = B.Visual.Get())
+		{
+			Visual->Destroy();
+		}
+	}
+	Buildings.Reset();
+	for (const TPair<FIntPoint, TWeakObjectPtr<AActor>>& Pair : RoadVisuals)
+	{
+		if (AActor* Road = Pair.Value.Get())
+		{
+			Road->Destroy();
+		}
+	}
+	RoadVisuals.Reset();
+	for (const TPair<FIntPoint, TWeakObjectPtr<AActor>>& Pair : PowerLineVisuals)
+	{
+		if (AActor* Line = Pair.Value.Get())
+		{
+			Line->Destroy();
+		}
+	}
+	PowerLineVisuals.Reset();
+	Pops.Reset();
+	Puffs.Reset();
+	BlackoutMonths.Reset();
+	SaidFlags.Reset();
+
+	NextBuildingId = 1;
+	MilestoneIndex = 0;
+	bStartingTownPlaced = false;
+	bPaused = false;
+	bGameOver = false;
+	MonthsInDebt = 0;
+	TotalHours = StartHour;
+	HourAccumulator = 0.5f;
+	ExactHourOfDay = FMath::Fmod(static_cast<float>(StartHour) + 0.5f, 24.0f);
+
+	Metrics = FWindwardMetrics();
+	Metrics.Money = StartingMoney;
+	Metrics.Year = StartYear;
+	Metrics.Month = 1;
+	Metrics.Hour = StartHour;
+	MonthUsedKWh = 0.0f;
+	MonthCleanKWh = 0.0f;
+	MonthCoalKWh = 0.0f;
+	MonthCoalCO2 = 0.0f;
+	MonthBlackoutHours = 0;
+	CO2Committed = 0.0f;
+
+	InitGrid();
+	BuildStartingTown();
+	bStartingTownPlaced = true;
+	RebuildNetworks();
+	RecalculateEnvironment();
+	Metrics.Market = Metrics.Happiness < MarketPartlyOpenAt ? EWindwardMarketState::Empty
+		: Metrics.Happiness < MarketBusyAt ? EWindwardMarketState::PartlyOpen : EWindwardMarketState::Busy;
+	RecalculateEnvironment();
+	RefreshMetrics();
+	bRoadGridDirty = true;
 }
 
 void AWindwardSimulation::UpdateTurbineSpin()
