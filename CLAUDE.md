@@ -1,6 +1,7 @@
 ## Handover rules
 - Status: HANDOVER.md. Design rules: GDD_SPEC.md. Grep by ID; never read the GDD PDF.
 - After any feature is added, changed or removed, update its HANDOVER.md row, Change log and Next up before saying you are done.
+- If my prompt gives a number or rule, use it over GDD_SPEC.md, which is the older design.
 - Respect .claudeignore. Never invent a value the spec marks "Not specified"; flag it.
 
 # Windward (UE 5.8, C++ module "Builder")
@@ -9,7 +10,7 @@
 - After adding or changing a feature, update its row (status, files, how tested, date) and add one Change log line. The task is not finished until this is done.
 - Mark Done only if it compiled and was tested. Otherwise use Partial or Untested.
 - No game numbers in logic: use UPROPERTY tuning values or Data Assets.
-- New simulation state must also be cleared in ResetToStartingTown().
+- New simulation state must be set in StartNewGame(), which both BeginPlay and ResetToStartingTown() call.
 - Search first, then read only the matching lines. Do not read whole large files.
 - Use Unreal MCP only for assets, levels and in-editor checks. Never open .uasset or .umap as text.
 - Do not start Play through Unreal MCP, it froze the editor. Test headless, or ask me to press Play.
@@ -19,3 +20,4 @@
 Run from the repo root in Command Prompt. Close the Unreal Editor first.
 - Build: `"C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\Build.bat" Development Win64 -Project="C:\Users\nsetu\WIndWard\Builder.uproject" -TargetType=Editor -Progress -NoEngineChanges -NoHotReloadFromIDE`
 - Headless run: `.\ue.bat Scripts\test_unreal.py` (full log: `cc_logs\last.log`). This only checks that Unreal starts and Python runs; it does not test game rules.
+- Game test (level `Ma`, no window, about 15 seconds): `"C:\Program Files\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor-Cmd.exe" "C:\Users\nsetu\WIndWard\Builder.uproject" /Game/Ma -game -nullrhi -nosound -unattended -nosplash -ExecCmds="WindwardSkip 6, ResetDemoTown, WindwardSkip 1, getall WindwardSimulation Buildings, quit" -abslog="C:\Users\nsetu\WIndWard\cc_logs\game_reset.log"`. Change the commands in `-ExecCmds` to test other things (`WindwardSkip 6` = skip 6 months, `WindwardTestTown` = build roads, zones and a turbine, `getall` = list every building). Then read the `Windward` lines in the log. For a fresh start to compare with, use `-ExecCmds="WindwardSkip 1, getall WindwardSimulation Buildings, quit"` and another log name.

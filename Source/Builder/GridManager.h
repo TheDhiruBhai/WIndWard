@@ -90,6 +90,9 @@ protected:
 #endif
 
 private:
+	/** True once ResetGrid has run in this game, so BeginPlay does not clear cells that are already in use. */
+	bool bGridReady = false;
+
 	void UpdateGroundPlane();
 	void DrawDebugGridLines() const;
 	static float DistanceSqSegmentToAABB2D(const FVector2D& SegA, const FVector2D& SegB, const FVector2D& BoxMin, const FVector2D& BoxMax);

@@ -120,18 +120,82 @@ void AWindwardSimulation::ForEachPlumeCell(const FIntPoint& Origin, const FIntPo
 void AWindwardSimulation::BeginPlay()
 {
 	Super::BeginPlay();
+	StartNewGame();
+}
 
+/** The one place a game starts from: used by BeginPlay and the reset. Every piece of simulation state is set here. */
+void AWindwardSimulation::StartNewGame()
+{
+	// ----- Remove the previous town (nothing to remove on the first start) -----
+	for (const FWindwardBuilding& B : Buildings)
+	{
+		if (AActor* Visual = B.Visual.Get())
+		{
+			Visual->Destroy();
+		}
+	}
+	Buildings.Reset();
+	for (const TPair<FIntPoint, TWeakObjectPtr<AActor>>& Pair : RoadVisuals)
+	{
+		if (AActor* Road = Pair.Value.Get())
+		{
+			Road->Destroy();
+		}
+	}
+	RoadVisuals.Reset();
+	for (const TPair<FIntPoint, TWeakObjectPtr<AActor>>& Pair : PowerLineVisuals)
+	{
+		if (AActor* Line = Pair.Value.Get())
+		{
+			Line->Destroy();
+		}
+	}
+	PowerLineVisuals.Reset();
+	Pops.Reset();
+	Puffs.Reset();
+	LastSpinWind = -1;
+	OverlayRefreshTimer = 0.0f;
+	bStartingTownPlaced = false;
+	NextBuildingId = 1;
+
+	// ----- Progress, random numbers and clock -----
 	Seed = static_cast<uint32>(FMath::Max(1, RandomSeed));
-	Metrics.Money = StartingMoney;
+	MilestoneIndex = 0;
+	SaidFlags.Reset();
+	bGameOver = false;
+	bPaused = false;
+	Speed = 1.0f;
 	TotalHours = StartHour;
 	HourAccumulator = 0.5f;
 	ExactHourOfDay = FMath::Fmod(static_cast<float>(StartHour) + 0.5f, 24.0f);
 
-	// First month's smoke drifts with the prevailing wind at medium strength.
+	// ----- Money, month totals and last month's figures -----
+	Metrics = FWindwardMetrics();
+	Metrics.Money = StartingMoney;
+	MonthsInDebt = 0;
+	BlackoutMonths.Reset();
+	MonthUsedKWh = 0.0f;
+	MonthCleanKWh = 0.0f;
+	MonthCoalKWh = 0.0f;
+	MonthCoalCO2 = 0.0f;
+	MonthBlackoutHours = 0;
+	CO2Committed = 0.0f;
+	LastMonthCleanPercent = 0.0f;
+	CoalReferenceCO2PerMWh = 1.0f;
+
+	// ----- Wind: the first month's smoke drifts with the prevailing wind at medium strength -----
+	TodayWind = EWindwardWind::Medium;
 	TodayWindTowardDegrees = PrevailingWindTowardDegrees;
+	MonthWindSum = FVector2D::ZeroVector;
+	MonthWindFactorSum = 0.0f;
+	MonthWindDays = 0;
 	PlumeDir = FVector2D(FMath::Cos(FMath::DegreesToRadians(PrevailingWindTowardDegrees)), FMath::Sin(FMath::DegreesToRadians(PrevailingWindTowardDegrees)));
 	PlumePush = 1.0f;
 
+	// ----- Grid and starting town -----
+	bNetworkDirty = true;
+	bEnvironmentDirty = true;
+	bRoadGridDirty = true;
 	InitGrid();
 	if (bRoadDrivenGrid && GridManager)
 	{
@@ -195,6 +259,8 @@ void AWindwardSimulation::InitGrid()
 	}
 	else
 	{
+		// Free every cell first, or the old town's cells would block the new one.
+		GridManager->ResetGrid();
 		RebuildNonRoadGroundTiles();
 	}
 }
@@ -2926,67 +2992,8 @@ void AWindwardSimulation::UpdateDayNightAndFog(float DeltaTime)
 
 void AWindwardSimulation::ResetToStartingTown()
 {
-	for (const FWindwardBuilding& B : Buildings)
-	{
-		if (AActor* Visual = B.Visual.Get())
-		{
-			Visual->Destroy();
-		}
-	}
-	Buildings.Reset();
-	for (const TPair<FIntPoint, TWeakObjectPtr<AActor>>& Pair : RoadVisuals)
-	{
-		if (AActor* Road = Pair.Value.Get())
-		{
-			Road->Destroy();
-		}
-	}
-	RoadVisuals.Reset();
-	for (const TPair<FIntPoint, TWeakObjectPtr<AActor>>& Pair : PowerLineVisuals)
-	{
-		if (AActor* Line = Pair.Value.Get())
-		{
-			Line->Destroy();
-		}
-	}
-	PowerLineVisuals.Reset();
-	Pops.Reset();
-	Puffs.Reset();
-	BlackoutMonths.Reset();
-	SaidFlags.Reset();
-
-	NextBuildingId = 1;
-	MilestoneIndex = 0;
-	bStartingTownPlaced = false;
-	bPaused = false;
-	bGameOver = false;
-	MonthsInDebt = 0;
-	TotalHours = StartHour;
-	HourAccumulator = 0.5f;
-	ExactHourOfDay = FMath::Fmod(static_cast<float>(StartHour) + 0.5f, 24.0f);
-
-	Metrics = FWindwardMetrics();
-	Metrics.Money = StartingMoney;
-	Metrics.Year = StartYear;
-	Metrics.Month = 1;
-	Metrics.Hour = StartHour;
-	MonthUsedKWh = 0.0f;
-	MonthCleanKWh = 0.0f;
-	MonthCoalKWh = 0.0f;
-	MonthCoalCO2 = 0.0f;
-	MonthBlackoutHours = 0;
-	CO2Committed = 0.0f;
-
-	InitGrid();
-	BuildStartingTown();
-	bStartingTownPlaced = true;
-	RebuildNetworks();
-	RecalculateEnvironment();
-	Metrics.Market = Metrics.Happiness < MarketPartlyOpenAt ? EWindwardMarketState::Empty
-		: Metrics.Happiness < MarketBusyAt ? EWindwardMarketState::PartlyOpen : EWindwardMarketState::Busy;
-	RecalculateEnvironment();
-	RefreshMetrics();
-	bRoadGridDirty = true;
+	StartNewGame();
+	OnGameReset.Broadcast();
 }
 
 void AWindwardSimulation::UpdateTurbineSpin()

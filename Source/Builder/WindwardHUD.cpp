@@ -59,6 +59,7 @@ bool AWindwardHUD::EnsureRefs()
 		Simulation->OnMessage.AddDynamic(this, &AWindwardHUD::HandleSimMessage);
 		Simulation->OnGameEnded.AddDynamic(this, &AWindwardHUD::HandleGameEnded);
 		Simulation->OnMonthPassed.AddDynamic(this, &AWindwardHUD::HandleMonthPassed);
+		Simulation->OnGameReset.AddDynamic(this, &AWindwardHUD::HandleGameReset);
 		if (bReplaceDebugText)
 		{
 			Simulation->bShowDebugOnScreen = false;
@@ -92,6 +93,14 @@ void AWindwardHUD::HandleSimMessage(const FText& Speaker, const FText& Message)
 void AWindwardHUD::HandleGameEnded(bool bWon, const FText& Reason)
 {
 	EndBanner = FString::Printf(TEXT("%s\n%s"), bWon ? TEXT("The island made it!") : TEXT("Game over"), *Reason.ToString());
+}
+
+void AWindwardHUD::HandleGameReset()
+{
+	EndBanner.Empty();
+	Toasts.Reset();
+	LastMonthPopulation = -1;
+	LastMonthHappiness = -1.0f;
 }
 
 void AWindwardHUD::PushToast(const FString& Text, FLinearColor Color, const FString& Speaker)

@@ -171,8 +171,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Windward")
 	void ToggleGameUI();
 
-	/** F9: resets the demo back to the smoky starting town. */
-	UFUNCTION(BlueprintCallable, Category = "Windward")
+	/** F9, or ResetDemoTown in the console: resets the demo back to the smoky starting town. */
+	UFUNCTION(Exec, BlueprintCallable, Category = "Windward")
 	void ResetDemoTown();
 
 	/** F10: places 2 wind turbines and 1 solar plant and closes the coal plant. */

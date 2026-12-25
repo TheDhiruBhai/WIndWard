@@ -143,6 +143,9 @@ private:
 	UFUNCTION()
 	void HandleGameEnded(bool bWon, const FText& Reason);
 
+	UFUNCTION()
+	void HandleGameReset();
+
 	UPROPERTY()
 	TObjectPtr<AWindwardSimulation> Simulation;
 

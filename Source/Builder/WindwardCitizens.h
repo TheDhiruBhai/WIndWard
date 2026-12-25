@@ -74,6 +74,10 @@ private:
 		bool bArrived = false;
 	};
 
+	/** Sends everyone from the old town away and forgets its roads and buildings. */
+	UFUNCTION()
+	void HandleGameReset();
+
 	bool Setup();
 	void RefreshRoads();
 	bool AccessCell(const FWindwardBuilding& B, FIntPoint& Out) const;

@@ -46,6 +46,10 @@ bool UWindwardCitizensComponent::Setup()
 	if (!Sim)
 	{
 		Sim = Cast<AWindwardSimulation>(GetOwner());
+		if (Sim)
+		{
+			Sim->OnGameReset.AddUniqueDynamic(this, &UWindwardCitizensComponent::HandleGameReset);
+		}
 	}
 	if (!Grid)
 	{
@@ -91,6 +95,17 @@ bool UWindwardCitizensComponent::Setup()
 		}
 	}
 	return true;
+}
+
+void UWindwardCitizensComponent::HandleGameReset()
+{
+	Agents.Reset();
+	CachedBuildings.Reset();
+	Roads.Reset();
+	LastRoadCount = -1;
+	CacheTimer = 0.0f;
+	PopulationTimer = 0.0f;
+	Render();
 }
 
 void UWindwardCitizensComponent::RefreshRoads()

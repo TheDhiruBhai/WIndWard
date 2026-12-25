@@ -279,6 +279,7 @@ struct TWindwardLayer
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FWindwardMetricsEvent, const FWindwardMetrics&, Metrics);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FWindwardMessageEvent, const FText&, Speaker, const FText&, Message);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FWindwardGameEndEvent, bool, bWon, const FText&, Reason);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FWindwardGameResetEvent);
 
 /**
  * The Windward town simulation: time, power, pollution, happiness, jobs, money, zones and the four goals.
@@ -656,6 +657,10 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "Windward|Events")
 	FWindwardGameEndEvent OnGameEnded;
 
+	/** The town was reset to the start. Clear anything remembered from the old game. */
+	UPROPERTY(BlueprintAssignable, Category = "Windward|Events")
+	FWindwardGameResetEvent OnGameReset;
+
 	// ================= Time =================
 	UFUNCTION(BlueprintCallable, Category = "Windward|Time")
 	void SetPaused(bool bInPaused) { bPaused = bInPaused; }
@@ -673,7 +678,7 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Windward|Time")
 	float GetExactHourOfDay() const { return ExactHourOfDay; }
 
-	/** Resets the town back to the starting town (presentation safety hotkey). */
+	/** Starts a new game in the same level, exactly like a fresh start, then fires OnGameReset (F9). */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Debug")
 	void ResetToStartingTown();
 
@@ -811,6 +816,8 @@ protected:
 
 private:
 	// ----- Setup -----
+	/** Sets ALL simulation state. New state must be set here too. */
+	void StartNewGame();
 	void InitGrid();
 	void BuildStartingTown();
 	void SpawnVisual(FWindwardBuilding& B);

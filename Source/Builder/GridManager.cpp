@@ -53,7 +53,11 @@ void AGridManager::BeginPlay()
 {
 	Super::BeginPlay();
 	UpdateGroundPlane();
-	ResetGrid();
+	// Actors begin play in any order: if the simulation already set up the grid and placed the town, keep its cells.
+	if (!bGridReady)
+	{
+		ResetGrid();
+	}
 }
 
 void AGridManager::Tick(float DeltaTime)
@@ -123,6 +127,7 @@ void AGridManager::ResetGrid()
 			OccupancyMap.Add(FIntPoint(X, Y), false);
 		}
 	}
+	bGridReady = true;
 }
 
 FVector AGridManager::GetGridOriginWorld() const

@@ -5,6 +5,7 @@ The older GDD tracking table (different IDs, same letters) is in `HANDOVER_GDD_2
 
 **Status:** Done = coded, connected and tested. Untested = coded, no proof it was tested. Partial = something is missing. Missing = no code found.
 **Paths:** files are in `Source/Builder/`. `Sim` = WindwardSimulation.cpp, `Sim.h` = WindwardSimulation.h, `HUD` = WindwardHUD.cpp, `PC` = CityPlayerController.cpp.
+Line numbers in section 2 are from the 2026-12-24 audit, except rows V2 and X8; if one is off, search by function name.
 
 ## 1. Snapshot
 
@@ -12,15 +13,12 @@ The older GDD tracking table (different IDs, same letters) is in `HANDOVER_GDD_2
 |---|---|
 | Date | 2026-12-25 (features audited 2026-12-24) |
 | Branch | `feature/metrics-and-mechanics` |
-| Commit | b1968cc "Set up config, UE 5.8 commands and handover docs", 2026-12-25; same as origin (fetched 2026-12-25) |
-| Uncommitted: deleted | None |
-| Uncommitted: new | GDD PDF, `Config/DefaultEditorPerProjectUserSettings.ini` |
-| Uncommitted: modified | `HANDOVER.md` and the `Ma` level fix (grid actor file changed, duplicate simulation actor file deleted), waiting for commit |
-| Compiles | Yes. Editor build command run 2026-12-25: succeeded, "Target is up to date" (0 actions, so nothing needed recompiling) |
+| Commit and uncommitted files | See `git log` and `git status` |
+| Compiles | Yes. Editor build command run 2026-12-25 after the F9 reset fix: succeeded, no compile warnings |
 | Headless run | Passed 2026-12-25 on UE 5.8. `.\ue.bat Scripts\test_unreal.py`: exit code 0, 583 assets under /Game (does not test game rules). `Ma` started with `-game -nullrhi`: "Windward started, grid 48x32, 55 buildings, demand 122 kW, carbon budget 4809 t, happiness 53, people 168", no "does not fit" warnings |
-| Tested | No play session in any of the 9 `Builder*.log` files, and no automated tests |
+| Tested | F9 reset and carbon budget tested headless in `Ma` on 2026-12-25 (rows X8 and V2). F9 and F10 confirmed in play by the user the same day. No automated tests |
 
-Older test evidence: commit 0a2dbf1 (2026-12-12) records a headless run with matching monthly numbers. WindwardSimulation.cpp has changed in 7 commits since, so it does not prove the current build and no row is marked Done.
+Older test evidence: commit 0a2dbf1 (2026-12-12) records a headless run with matching monthly numbers. WindwardSimulation.cpp has changed in 7 commits since, so it does not prove the current build and does not count as a test for Done.
 
 ## 2. Features
 
@@ -77,7 +75,7 @@ Older test evidence: commit 0a2dbf1 (2026-12-12) records a headless run with mat
 | ID | Feature | Status | Files and main function | What is missing | Tested how |
 |---|---|---|---|---|---|
 | V1 | Pollution plumes and wind | Untested | Sim:76 `ForEachPlumeCell`, Sim:1327 `UpdatePlumeFromMonth`, PC:974 `UpdatePlumePreview` | Nothing found missing | Headless run on 2026-12-12 build only |
-| V2 | Carbon budget | Untested | Sim:151-166 `BeginPlay`, Sim:1364 `GetGoalStars` | Nothing missing, but F9 breaks it (see bugs) | Not tested |
+| V2 | Carbon budget | Done | Sim:127 `StartNewGame`, Sim:1430 `GetGoalStars` | Nothing found missing | Headless in `Ma`, 2026-12-25: budget is 4809 t at the start and again after a reset; CO2 used adds up monthly and Goal 13 stars change with it |
 | V3 | Flood, heatwave, windless week, fuel shock | Missing | None (random calm days at Sim:673, steady fuel rise at Sim:864) | All four events | - |
 | V4 | Boiler failure and story beats | Missing | None | All of it | - |
 | V5 | Investor proposals and greenwashing | Missing | None | All of it | - |
@@ -112,7 +110,7 @@ Older test evidence: commit 0a2dbf1 (2026-12-12) records a headless run with mat
 | X5 | Families move out or in | Untested | Sim:901-937 `StepMonth` | Nothing found missing | Not tested |
 | X6 | 10 milestones with tracker panel | Untested | Sim:3264 `MilestoneValue`, HUD:1001 `DrawMilestonePanel` | Still pays cash (see E2) | Not tested |
 | X7 | Cosmetic walkers and cars | Untested | WindwardCitizens.cpp:257 `TickComponent` | Nothing found missing | Not tested |
-| X8 | Demo keys: F9 reset, F10 clean energy | Partial | PC:890 `ResetDemoTown`, PC:902 `DemoCleanEnergy` | Reset is incomplete (see bugs) | Not tested |
+| X8 | Demo keys: F9 reset, F10 clean energy | Done | PC:890 `ResetDemoTown` (also a console command), Sim:2993 `ResetToStartingTown`, Sim:127 `StartNewGame`, HUD:98 and WindwardCitizens.cpp:100 `HandleGameReset`, PC:902 `DemoCleanEnergy` | Nothing found missing | Headless in `Ma`, 2026-12-25: 6 months, reset, 1 month gave the same month line and the same 55 buildings (all fields) as a fresh start; same result (58 buildings) with player roads, zones and a turbine. Reset after game over cleared the end banner, toasts, walkers and cars. F9 and F10 both confirmed working in play by the user, 2026-12-25 |
 | X9 | Noise terrain and unbounded map, off by default | Untested | Sim:1568 `GetTerrainAt`; Sim.h:309, 313 | Nothing found missing in the rules code | Not tested |
 | X10 | Build CO2 and carbon payback | Untested | Sim:380, Sim:1489 `GetCarbonPaybackDays` | Nothing found missing | Not tested |
 | X11 | Developer commands and screenshot flag | Untested | PC:845 `WindwardSkip`, PC:1078 `WindwardTestTown`, HUD:257 | Nothing found missing | Not tested |
@@ -123,21 +121,18 @@ Older test evidence: commit 0a2dbf1 (2026-12-12) records a headless run with mat
 Found by reading code; none reproduced in play.
 
 **Bugs**
-- **F9 can leave the town without buildings.** WindwardSimulation.cpp:2927 `ResetToStartingTown` never clears the grid's occupied cells (cleared only at GridManager.cpp:56). Placement then rejects them (WindwardSimulation.cpp:333). The starting buildings are affected if the grid starts before the simulation; cells the player built on are affected either way.
-- **F9 zeroes the carbon budget.** WindwardSimulation.cpp:2968 resets it and only `BeginPlay` (line 166) calculates it, so Goal 13 shows 3 stars.
-- **F9 keeps old state.** WindwardSimulation.cpp:2927 does not reset the random seed, today's wind, smoke direction, wind totals or last month's clean share and CO2 rate. The end banner also stays (WindwardHUD.cpp:94).
-- **Power bar shows too little clean power.** WindwardHUD.cpp:402 subtracts wasted power from a figure that already excludes it (WindwardSimulation.cpp:816, 828).
-- **Empty battery counts as a power source.** WindwardSimulation.cpp:1624, so a dark network can read "Connected to power".
-- **Any unpowered network counts as a town blackout.** WindwardSimulation.cpp:782-795; one unconnected building costs Goal 7 its third star.
-- **Upkeep starts before a building is finished.** WindwardSimulation.cpp:874-876 has no "is built" check.
-- **Sun jumps at 15:00.** WindwardSimulation.cpp:2883 ends at -68 degrees and line 2890 starts at -38.
+- **Power bar shows too little clean power.** WindwardHUD.cpp:411 subtracts wasted power from a figure that already excludes it (WindwardSimulation.cpp:882, 894).
+- **Empty battery counts as a power source.** WindwardSimulation.cpp:1690, so a dark network can read "Connected to power".
+- **Any unpowered network counts as a town blackout.** WindwardSimulation.cpp:848-861; one unconnected building costs Goal 7 its third star.
+- **Upkeep starts before a building is finished.** WindwardSimulation.cpp:940-942 has no "is built" check.
+- **Sun jumps at 15:00.** WindwardSimulation.cpp:2949 ends at -68 degrees and line 2956 starts at -38.
 
 **Risks**
-- **Time scale.** WindwardSimulation.h:347: at 120 s per hour the 72-month game takes 216 real hours at top speed.
+- **Time scale.** WindwardSimulation.h:348: at 120 s per hour the 72-month game takes 216 real hours at top speed.
 - **Editor hung when starting play on 2026-12-25.** Start Play through Unreal MCP timed out and the editor stopped responding; cause not known. The headless game run of the same saved level worked.
-- **Clean-power milestones can fire early.** WindwardSimulation.cpp:1314 restarts the share each month, so one windy hour can reach 25% or 70% (lines 3280, 3284).
-- **Weather depends on player actions.** Wind and zone growth share one random stream (WindwardSimulation.cpp:672, 1285).
-- **Numbers inside logic.** Milestone targets and rewards (WindwardSimulation.cpp:3264-3311), insulation 0.7 (WindwardHUD.cpp:752), speeds (CityPlayerController.cpp:712).
+- **Clean-power milestones can fire early.** WindwardSimulation.cpp:1380 restarts the share each month, so one windy hour can reach 25% or 70% (lines 3287, 3291).
+- **Weather depends on player actions.** Wind and zone growth share one random stream (WindwardSimulation.cpp:738, 1351).
+- **Numbers inside logic.** Milestone targets and rewards (WindwardSimulation.cpp:3271-3318), insulation 0.7 (WindwardHUD.cpp:761), speeds (CityPlayerController.cpp:712).
 - **GameFeatureData error at startup.** The headless run logs two errors: Asset Manager settings have no entry for GameFeatureData. The run still exits 0.
 - **Graphics API is Vulkan** (Config/DefaultEngine.ini:13), changed from DX12 in f75b7e3. Confirm this was intended.
 
@@ -159,6 +154,8 @@ Read through Unreal MCP on 2026-12-25 at b1968cc, level `Ma`; actor and grid row
 ## 5. Next up
 
 ## 6. Change log
+- 2026-12-25: X8 marked Done: the user confirmed F9 and F10 work in play. No code changed.
+- 2026-12-25: Fixed the F9 reset. `StartNewGame()` now sets all state for both the first start and the reset, frees the grid cells first, and restores the seed, wind, smoke, month figures and carbon budget; speed also goes back to 1x. `GridManager` no longer clears cells after the town is placed. Added the `OnGameReset` event (HUD and citizens) and the `ResetDemoTown` console command. Built and tested headless (rows X8, V2).
 - 2026-12-25: Level `Ma`: grid set to 48x32 and the empty duplicate WindwardSimulation actor deleted. Checked with a headless game run (55 buildings, 122 kW, 4809 t); not checked on screen. No code changed.
 - 2026-12-25: Read editor values through Unreal MCP and added "Editor values"; updated Snapshot, U7, X12 and the risks (two simulation actors confirmed, grid too small for the starting town). No game code or assets changed; not built.
 - 2026-12-25: Build command and headless run both succeeded (see Snapshot). `ue.bat` now logs full output (script lines were missing); `CLAUDE.md` uses `.\ue.bat`. No game code changed.
