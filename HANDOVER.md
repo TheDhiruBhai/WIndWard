@@ -1,0 +1,171 @@
+# HANDOVER: Windward
+
+Source of truth for feature status. Feature IDs follow the team feature list of 2026-12-24.
+The older GDD tracking table (different IDs, same letters) is in `HANDOVER_GDD_2026-12-24.md`; `GDD_SPEC.md` uses those older IDs.
+
+**Status:** Done = coded, connected and tested. Untested = coded, no proof it was tested. Partial = something is missing. Missing = no code found.
+**Paths:** files are in `Source/Builder/`. `Sim` = WindwardSimulation.cpp, `Sim.h` = WindwardSimulation.h, `HUD` = WindwardHUD.cpp, `PC` = CityPlayerController.cpp.
+
+## 1. Snapshot
+
+| Item | Value |
+|---|---|
+| Date | 2026-12-25 (features audited 2026-12-24) |
+| Branch | `feature/metrics-and-mechanics` |
+| Commit | f75b7e3 "CelShading", 2026-12-17; same as origin at the last fetch (2026-12-25) |
+| Uncommitted: deleted | None. `.antigravityignore` and both `Docs/` files were put back on 2026-12-25 |
+| Uncommitted: new | `.claude/settings.json`, `.claudeignore`, `CLAUDE.md`, `HANDOVER.md`, `HANDOVER_GDD_2026-12-24.md`, `AUDIT_REPORT.md`, `GDD_SPEC.md`, GDD PDF, `Config/DefaultEditorPerProjectUserSettings.ini` |
+| Uncommitted: modified | `ue.bat`, `.gitignore`. On 2026-12-24 Source, Config and Tools matched by content and Content by size only |
+| Compiles | Yes. Editor build command run 2026-12-25: succeeded, "Target is up to date" (0 actions, so nothing needed recompiling) |
+| Headless run | Passed 2026-12-25 on UE 5.8: `.\ue.bat Scripts\test_unreal.py`, exit code 0, 583 assets under /Game. Does not test game rules |
+| Tested | No play session in any of the 9 `Builder*.log` files, and no automated tests |
+
+Older test evidence: commit 0a2dbf1 (2026-12-12) records a headless run with matching monthly numbers. WindwardSimulation.cpp has changed in 7 commits since, so it does not prove the current build and no row is marked Done.
+
+## 2. Features
+
+### Time and rules
+| ID | Feature | Status | Files and main function | What is missing | Tested how |
+|---|---|---|---|---|---|
+| T1 | One day = one month, with fuel, sales and CO2 x30 | Missing | Sim.h:350 `DaysPerMonth` = 30 | A month is still 30 simulated days; no x30 scaling | Not tested |
+| T2 | 15-second day | Partial | Sim:238 `Tick`; Sim.h:347 `SecondsPerGameHour` | Setting exists but is 120 s per hour (48 min per day); needs 0.625 | Not tested |
+| T3 | 48-month term | Partial | Sim:1379 `CheckGameEnd`; Sim.h:353-356 | Fixed end exists, but at 72 months (2025-2030) | Not tested |
+| T4 | New win/lose rules | Missing | Sim:1379 `CheckGameEnd` | Election, debt limit and climate emergency; old rules still run | Not tested |
+
+### Energy
+| ID | Feature | Status | Files and main function | What is missing | Tested how |
+|---|---|---|---|---|---|
+| N1 | Hourly power, batteries, blackouts | Untested | Sim:662 `StepHour`, Sim:979 `RebuildNetworks` | Nothing found missing | Headless run on 2026-12-12 build only |
+| N2 | Night lighting demand | Missing | Sim:1631 `PowerUse` is the same every hour | All of it | - |
+| N3 | LED streetlights and smart meters | Missing | None | All of it | - |
+| N4 | Household solar programmes | Partial | Sim:624 `AddRooftopSolar`, HUD:719 `DrawInspectPanel` | Only one home at a time, paid by the town; no programme | Not tested |
+| N5 | Solar on public roofs | Missing | `AddRooftopSolar` accepts homes only (Sim:627) | All of it | - |
+
+### Economy
+| ID | Feature | Status | Files and main function | What is missing | Tested how |
+|---|---|---|---|---|---|
+| E1 | Tax, industry income, coal fuel, upkeep | Untested | Sim:849 `StepMonth` | Nothing found missing | Headless run on 2026-12-12 build only |
+| E2 | Milestone cash removed | Missing | Sim:3314 `CheckMilestones` | Milestones still pay cash, 3,060 coins in total | - |
+| E3 | Electricity sales and 3 tariffs | Missing | None | All of it | - |
+| E4 | Generator owner: town, community, developer | Missing | None | All of it | - |
+| E5 | Loan and repayments | Missing | None | All of it | - |
+| E6 | Clean Islands Grant and clawback | Missing | None | All of it | - |
+| E7 | Community shares and dividends | Missing | None | All of it | - |
+| E8 | Private developers and community fund | Missing | None | All of it | - |
+| E9 | Local fundraising | Missing | None | All of it | - |
+| E10 | Monthly income and cost breakdown | Partial | Sim:849 `StepMonth`, HUD:70 `HandleMonthPassed` | Only the net figure is kept and shown; no lines per item | Not tested |
+| E11 | Energy bills and energy poverty | Missing | None (bills appear only in message text) | All of it | - |
+
+### Jobs and coal
+| ID | Feature | Status | Files and main function | What is missing | Tested how |
+|---|---|---|---|---|---|
+| J1 | Jobs by sector | Partial | Sim:1079 `RecalculateEnvironment` | One town-wide total; no sector split | Not tested |
+| J2 | Retraining centre | Missing | One message line only (Sim:655) | All of it | - |
+| J3 | Four-stage coal closure and repurposing | Partial | Sim:638 `SetCoalPlantOpen` | Instant close/reopen only; no stages, no repurposing | Not tested |
+| J4 | Factory retrofit | Missing | None | All of it | - |
+
+### People and politics
+| ID | Feature | Status | Files and main function | What is missing | Tested how |
+|---|---|---|---|---|---|
+| P1 | Districts, Support and Awareness | Missing | None (happiness per home only) | All of it | - |
+| P2 | Planning consultations | Missing | None | All of it | - |
+| P3 | Pledges, political capital, policies | Missing | None | All of it | - |
+| P4 | Elections and opposition | Missing | None | All of it | - |
+| P5 | Named citizens and messages | Partial | Sim:1416 `Say`, HUD:87 `HandleSimMessage` | Messages work by role ("Fisher"); no names or stories | Not tested |
+
+### Climate and events
+| ID | Feature | Status | Files and main function | What is missing | Tested how |
+|---|---|---|---|---|---|
+| V1 | Pollution plumes and wind | Untested | Sim:76 `ForEachPlumeCell`, Sim:1327 `UpdatePlumeFromMonth`, PC:974 `UpdatePlumePreview` | Nothing found missing | Headless run on 2026-12-12 build only |
+| V2 | Carbon budget | Untested | Sim:151-166 `BeginPlay`, Sim:1364 `GetGoalStars` | Nothing missing, but F9 breaks it (see bugs) | Not tested |
+| V3 | Flood, heatwave, windless week, fuel shock | Missing | None (random calm days at Sim:673, steady fuel rise at Sim:864) | All four events | - |
+| V4 | Boiler failure and story beats | Missing | None | All of it | - |
+| V5 | Investor proposals and greenwashing | Missing | None | All of it | - |
+| V6 | Trees and flood defences | Missing | None (tree shapes in the park model are visual only) | All of it | - |
+
+### World
+| ID | Feature | Status | Files and main function | What is missing | Tested how |
+|---|---|---|---|---|---|
+| W1 | Roads, zones, placement, power lines | Untested | Sim:300 `CanPlaceBuilding`, 355 `PlaceBuilding`, 469 `AddRoadCells`, 513 `AddPowerLineCells`, 569 `PaintZone` | Nothing found missing | No proof for the current build |
+| W2 | Construction time | Untested | Sim:3237 `UpdateConstruction`, HUD:1029 `DrawConstruction` | Nothing found missing | Not tested |
+| W3 | Bus routes and EV chargers | Missing | None (cars are cosmetic) | All of it | - |
+| W4 | Energy Office research | Missing | None | All of it | - |
+
+### UI and polish
+| ID | Feature | Status | Files and main function | What is missing | Tested how |
+|---|---|---|---|---|---|
+| U1 | HUD, build menu, time controls | Untested | HUD:314 `DrawTopBar`, HUD:419 `DrawToolbar`, PC:707 `CycleSpeed` | Nothing missing, but the power bar is wrong (see bugs) | Not tested |
+| U2 | Inspect card and overlays | Untested | HUD:719 `DrawInspectPanel`, HUD:863 `DrawOverlayPanel`, Sim:3075 `RefreshOverlay` | Nothing found missing; 4 overlays | Not tested |
+| U3 | Goal scores and Sustainability Quotient | Partial | Sim:1364 `GetGoalStars`, HUD:927 `DrawGoalsPanel` | No Sustainability Quotient | Not tested |
+| U4 | Scorecard, monthly report, debrief | Partial | HUD:70 `HandleMonthPassed`, HUD:92 `HandleGameEnded` | One-line monthly message and end banner; no scorecard or debrief | Not tested |
+| U5 | Tutorial and Field Notes | Partial | Sim:824, Sim:963 | Two Field Notes only; no tutorial | Not tested |
+| U6 | Save and load | Missing | None | All of it | - |
+| U7 | Final meshes, day/night, smoke, night lights | Partial | Sim:2841 `UpdateDayNightAndFog`, Sim:2489 `UpdateSmoke`, WindwardPlaceholderArt.cpp | No night lights; final meshes not checked, placeholder models used when Mesh is empty | Not tested |
+
+### Not on the list
+| ID | Feature | Status | Files and main function | What is missing | Tested how |
+|---|---|---|---|---|---|
+| X1 | Zones grow homes and industry by themselves | Untested | Sim:1208 `GrowZones`, Sim:1231 `GrowOne` | Nothing found missing | Headless run on 2026-12-12 build only |
+| X2 | Market state: empty, partly open, busy | Untested | Sim:891 `StepMonth` | Nothing found missing | Not tested |
+| X3 | Parks raise happiness and clean smoke | Untested | Sim:1079 `RecalculateEnvironment` | Nothing found missing | Not tested |
+| X4 | Repair and insulate homes | Untested | Sim:597 `RepairHome`, Sim:611 `InsulateHome` | Nothing found missing | Not tested |
+| X5 | Families move out or in | Untested | Sim:901-937 `StepMonth` | Nothing found missing | Not tested |
+| X6 | 10 milestones with tracker panel | Untested | Sim:3264 `MilestoneValue`, HUD:1001 `DrawMilestonePanel` | Still pays cash (see E2) | Not tested |
+| X7 | Cosmetic walkers and cars | Untested | WindwardCitizens.cpp:257 `TickComponent` | Nothing found missing | Not tested |
+| X8 | Demo keys: F9 reset, F10 clean energy | Partial | PC:890 `ResetDemoTown`, PC:902 `DemoCleanEnergy` | Reset is incomplete (see bugs) | Not tested |
+| X9 | Noise terrain and unbounded map, off by default | Untested | Sim:1568 `GetTerrainAt`; Sim.h:309, 313 | Nothing found missing in the rules code | Not tested |
+| X10 | Build CO2 and carbon payback | Untested | Sim:380, Sim:1489 `GetCarbonPaybackDays` | Nothing found missing | Not tested |
+| X11 | Developer commands and screenshot flag | Untested | PC:845 `WindwardSkip`, PC:1078 `WindwardTestTown`, HUD:257 | Nothing found missing | Not tested |
+| X12 | Cel-shading look | Not checked | `Content/Material/M_PP_CelShading`, `MI_PP_CelShading` | Asset only, no code; whether it is active in `Ma` needs the editor | Not tested |
+
+## 3. Known bugs and risks
+
+Found by reading code; none reproduced in play.
+
+**Bugs**
+- **F9 can leave the town without buildings.** WindwardSimulation.cpp:2927 `ResetToStartingTown` never clears the grid's occupied cells (cleared only at GridManager.cpp:56). Placement then rejects them (WindwardSimulation.cpp:333). The starting buildings are affected if the grid starts before the simulation; cells the player built on are affected either way.
+- **F9 zeroes the carbon budget.** WindwardSimulation.cpp:2968 resets it and only `BeginPlay` (line 166) calculates it, so Goal 13 shows 3 stars.
+- **F9 keeps old state.** WindwardSimulation.cpp:2927 does not reset the random seed, today's wind, smoke direction, wind totals or last month's clean share and CO2 rate. The end banner also stays (WindwardHUD.cpp:94).
+- **Power bar shows too little clean power.** WindwardHUD.cpp:402 subtracts wasted power from a figure that already excludes it (WindwardSimulation.cpp:816, 828).
+- **Empty battery counts as a power source.** WindwardSimulation.cpp:1624, so a dark network can read "Connected to power".
+- **Any unpowered network counts as a town blackout.** WindwardSimulation.cpp:782-795; one unconnected building costs Goal 7 its third star.
+- **Upkeep starts before a building is finished.** WindwardSimulation.cpp:874-876 has no "is built" check.
+- **Sun jumps at 15:00.** WindwardSimulation.cpp:2883 ends at -68 degrees and line 2890 starts at -38.
+
+**Risks**
+- **Time scale.** WindwardSimulation.h:347: at 120 s per hour the 72-month game takes 216 real hours at top speed.
+- **Two simulation actors in `Ma`.** Reported by the earlier audit, not rechecked. WindwardHUD.cpp:53 and CityPlayerController.cpp:56 use whichever is found first.
+- **Clean-power milestones can fire early.** WindwardSimulation.cpp:1314 restarts the share each month, so one windy hour can reach 25% or 70% (lines 3280, 3284).
+- **Weather depends on player actions.** Wind and zone growth share one random stream (WindwardSimulation.cpp:672, 1285).
+- **Numbers inside logic.** Milestone targets and rewards (WindwardSimulation.cpp:3264-3311), insulation 0.7 (WindwardHUD.cpp:752), speeds (CityPlayerController.cpp:712).
+- **GameFeatureData error at startup.** The headless run logs two errors: Asset Manager settings have no entry for GameFeatureData. The run still exits 0.
+- **Graphics API is Vulkan** (Config/DefaultEngine.ini:13), changed from DX12 in f75b7e3. Confirm this was intended.
+
+**Not checked (Unreal MCP not connected)**
+- Values on the `WindwardSimulation` actor in `Ma` against the C++ defaults.
+- Data Asset values against `Tools/windward_setup.py`.
+- Which building Data Assets have a Mesh.
+
+## 4. Next up
+
+## 5. Change log
+- 2026-12-25: Build command and headless run both succeeded (see Snapshot). `ue.bat` now logs full output (script lines were missing); `CLAUDE.md` uses `.\ue.bat`. No game code changed.
+- 2026-12-25: Added `Claude outputs/` and `cc_logs/` to `.gitignore`.
+- 2026-12-25: Moved `settings.json` to `.claude/`; checked it is valid with 19 Read deny rules, and that `Docs/` matches the commit. Build and headless run still to do.
+- 2026-12-25: Project setup: `ue.bat` to UE 5.8, Commands section in `CLAUDE.md`, `Docs/` and `.antigravityignore` put back, ID note in `GDD_SPEC.md`. Not built or run.
+- 2026-12-24: Audited all features against the new list; replaced this file and archived the GDD version as `HANDOVER_GDD_2026-12-24.md`.
+- 2026-12-24: Added project rules to `CLAUDE.md`.
+- 2026-12-17: f75b7e3 CelShading (also F9/F10 demo keys, day/night, 120 s hours, starter content).
+- 2026-12-14: 8692063 Track Unreal binaries with Git LFS.
+- 2026-12-14: 3074d5a Add citizens, construction, linked metrics and milestones.
+- 2026-12-14: 7fbfd77 Add inspect panel, info views and UN goals panel.
+- 2026-12-14: a6c1cdf Add coal-linked smoke, wind-driven turbines and placement feedback.
+- 2026-12-14: b48be75 Add low-poly placeholder models and a camera framing command.
+- 2026-12-14: 2856b17 Add road-driven grid, game HUD and flat placeholder colours.
+- 2026-12-12: 8b545c6 Keep WindwardSimulation always loaded.
+- 2026-12-12: 0a2dbf1 Add wind dial, plume preview and sparse grid.
+- 2026-12-12: cd50988 Add wind-blown pollution.
+- 2026-12-12: d60015d Update handover PDF.
+- 2026-12-12: 91939ba Add Windward simulation: metrics, power, zones and goals.
+- 2026-12-10: 5f95e31 Grid_Snap.
+- 2026-12-10: 10ab08f Initial commit.

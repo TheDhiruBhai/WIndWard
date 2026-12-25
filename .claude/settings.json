@@ -1,0 +1,25 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(/Binaries/**)",
+      "Read(/Intermediate/**)",
+      "Read(/DerivedDataCache/**)",
+      "Read(/Saved/Autosaves/**)",
+      "Read(/Saved/Backup/**)",
+      "Read(/Saved/Collections/**)",
+      "Read(/Saved/Config/**)",
+      "Read(/Saved/Cooked/**)",
+      "Read(/Saved/Crashes/**)",
+      "Read(/Saved/ShaderDebugInfo/**)",
+      "Read(/Saved/StagedBuilds/**)",
+      "Read(/Saved/UnrealBuildTool/**)",
+      "Read(/Saved/*.*)",
+      "Read(/Content/StarterContent/**)",
+      "Read(/.vs/**)",
+      "Read(**/*.uasset)",
+      "Read(**/*.umap)",
+      "Read(**/*.sln)",
+      "Read(**/*.slnx)"
+    ]
+  }
+}

@@ -1,0 +1,10 @@
+Binaries/
+Intermediate/
+Saved/
+DerivedDataCache/
+Content/StarterContent/
+Content/**/*.uasset
+Content/**/*.umap
+*.sln
+*.slnx
+.vs/

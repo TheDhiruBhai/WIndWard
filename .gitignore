@@ -72,3 +72,7 @@ Plugins/**/Intermediate/*
 
 # Cache files for the editor to use
 DerivedDataCache/*
+
+# Personal Claude files and ue.bat logs
+Claude outputs/
+cc_logs/
