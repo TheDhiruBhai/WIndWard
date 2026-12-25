@@ -12,12 +12,12 @@ The older GDD tracking table (different IDs, same letters) is in `HANDOVER_GDD_2
 |---|---|
 | Date | 2026-12-25 (features audited 2026-12-24) |
 | Branch | `feature/metrics-and-mechanics` |
-| Commit | f75b7e3 "CelShading", 2026-12-17; same as origin at the last fetch (2026-12-25) |
-| Uncommitted: deleted | None. `.antigravityignore` and both `Docs/` files were put back on 2026-12-25 |
-| Uncommitted: new | `.claude/settings.json`, `.claudeignore`, `CLAUDE.md`, `HANDOVER.md`, `HANDOVER_GDD_2026-12-24.md`, `AUDIT_REPORT.md`, `GDD_SPEC.md`, GDD PDF, `Config/DefaultEditorPerProjectUserSettings.ini` |
-| Uncommitted: modified | `ue.bat`, `.gitignore`. On 2026-12-24 Source, Config and Tools matched by content and Content by size only |
+| Commit | b1968cc "Set up config, UE 5.8 commands and handover docs", 2026-12-25; same as origin (fetched 2026-12-25) |
+| Uncommitted: deleted | None |
+| Uncommitted: new | GDD PDF, `Config/DefaultEditorPerProjectUserSettings.ini` |
+| Uncommitted: modified | `HANDOVER.md` and the `Ma` level fix (grid actor file changed, duplicate simulation actor file deleted), waiting for commit |
 | Compiles | Yes. Editor build command run 2026-12-25: succeeded, "Target is up to date" (0 actions, so nothing needed recompiling) |
-| Headless run | Passed 2026-12-25 on UE 5.8: `.\ue.bat Scripts\test_unreal.py`, exit code 0, 583 assets under /Game. Does not test game rules |
+| Headless run | Passed 2026-12-25 on UE 5.8. `.\ue.bat Scripts\test_unreal.py`: exit code 0, 583 assets under /Game (does not test game rules). `Ma` started with `-game -nullrhi`: "Windward started, grid 48x32, 55 buildings, demand 122 kW, carbon budget 4809 t, happiness 53, people 168", no "does not fit" warnings |
 | Tested | No play session in any of the 9 `Builder*.log` files, and no automated tests |
 
 Older test evidence: commit 0a2dbf1 (2026-12-12) records a headless run with matching monthly numbers. WindwardSimulation.cpp has changed in 7 commits since, so it does not prove the current build and no row is marked Done.
@@ -100,7 +100,7 @@ Older test evidence: commit 0a2dbf1 (2026-12-12) records a headless run with mat
 | U4 | Scorecard, monthly report, debrief | Partial | HUD:70 `HandleMonthPassed`, HUD:92 `HandleGameEnded` | One-line monthly message and end banner; no scorecard or debrief | Not tested |
 | U5 | Tutorial and Field Notes | Partial | Sim:824, Sim:963 | Two Field Notes only; no tutorial | Not tested |
 | U6 | Save and load | Missing | None | All of it | - |
-| U7 | Final meshes, day/night, smoke, night lights | Partial | Sim:2841 `UpdateDayNightAndFog`, Sim:2489 `UpdateSmoke`, WindwardPlaceholderArt.cpp | No night lights; final meshes not checked, placeholder models used when Mesh is empty | Not tested |
+| U7 | Final meshes, day/night, smoke, night lights | Partial | Sim:2841 `UpdateDayNightAndFog`, Sim:2489 `UpdateSmoke`, WindwardPlaceholderArt.cpp | No night lights; no final meshes: Mesh is empty on all 14 building Data Assets, so every building uses a placeholder model | Mesh fields read in editor 2026-12-25; not play-tested |
 
 ### Not on the list
 | ID | Feature | Status | Files and main function | What is missing | Tested how |
@@ -116,7 +116,7 @@ Older test evidence: commit 0a2dbf1 (2026-12-12) records a headless run with mat
 | X9 | Noise terrain and unbounded map, off by default | Untested | Sim:1568 `GetTerrainAt`; Sim.h:309, 313 | Nothing found missing in the rules code | Not tested |
 | X10 | Build CO2 and carbon payback | Untested | Sim:380, Sim:1489 `GetCarbonPaybackDays` | Nothing found missing | Not tested |
 | X11 | Developer commands and screenshot flag | Untested | PC:845 `WindwardSkip`, PC:1078 `WindwardTestTown`, HUD:257 | Nothing found missing | Not tested |
-| X12 | Cel-shading look | Not checked | `Content/Material/M_PP_CelShading`, `MI_PP_CelShading` | Asset only, no code; whether it is active in `Ma` needs the editor | Not tested |
+| X12 | Cel-shading look | Untested | `Content/Material/MI_PP_CelShading` (parent `M_PP_CelShading`), applied by the PostProcessVolume in `Ma` | Nothing found missing; no code, so it only affects `Ma` | Setup read in editor 2026-12-25 (see Editor values); look not checked in play |
 
 ## 3. Known bugs and risks
 
@@ -134,21 +134,33 @@ Found by reading code; none reproduced in play.
 
 **Risks**
 - **Time scale.** WindwardSimulation.h:347: at 120 s per hour the 72-month game takes 216 real hours at top speed.
-- **Two simulation actors in `Ma`.** Reported by the earlier audit, not rechecked. WindwardHUD.cpp:53 and CityPlayerController.cpp:56 use whichever is found first.
+- **Editor hung when starting play on 2026-12-25.** Start Play through Unreal MCP timed out and the editor stopped responding; cause not known. The headless game run of the same saved level worked.
 - **Clean-power milestones can fire early.** WindwardSimulation.cpp:1314 restarts the share each month, so one windy hour can reach 25% or 70% (lines 3280, 3284).
 - **Weather depends on player actions.** Wind and zone growth share one random stream (WindwardSimulation.cpp:672, 1285).
 - **Numbers inside logic.** Milestone targets and rewards (WindwardSimulation.cpp:3264-3311), insulation 0.7 (WindwardHUD.cpp:752), speeds (CityPlayerController.cpp:712).
 - **GameFeatureData error at startup.** The headless run logs two errors: Asset Manager settings have no entry for GameFeatureData. The run still exits 0.
 - **Graphics API is Vulkan** (Config/DefaultEngine.ini:13), changed from DX12 in f75b7e3. Confirm this was intended.
 
-**Not checked (Unreal MCP not connected)**
-- Values on the `WindwardSimulation` actor in `Ma` against the C++ defaults.
-- Data Asset values against `Tools/windward_setup.py`.
-- Which building Data Assets have a Mesh.
+## 4. Editor values
 
-## 4. Next up
+Read through Unreal MCP on 2026-12-25 at b1968cc, level `Ma`; actor and grid rows updated the same day after the level fix.
 
-## 5. Change log
+| Check | Result |
+|---|---|
+| WindwardSimulation actors | 1. The empty duplicate (`..._UAID_C01850FD4E22C11D03_2071963423`) was deleted; no other actor referred to it |
+| GridManager actors | 1 (`BP_GridManager`) |
+| Simulation (`..._UAID_88AEDD24A372AA1D03_1892916375`) | 55 StartingBuildings (market, town hall, school, clinic, coal plant, 50 houses of which 8 empty) and 4 StartingRoads, as in the setup script. GrowHouse, GrowFlatBlock, GrowWorkshop and GrowFactory are set to their Data Assets. Every other tuning value equals the C++ default |
+| Grid | 48x32 cells (was 24x24), same as the setup script. TileSize 800. `BP_GridManager` default is still 24x24, TileSize 1000; C++ default 12x12, 200 |
+| Alignment after resize | The grid is centred on (0,0), so the town moved 9,600 units toward -X and 3,200 toward -Y. Ground is flat at Z = 0 at every point sampled and the landscape extends past the grid. No placed scenery except the sky sphere. PlayerStart (-200, 0) was not moved: it is now over cell (23,16), about 2,300 units from the town centre (before: cell (11,12)). View not checked on screen |
+| 14 building Data Assets | Cost, MonthlyIncome, Jobs, PowerUseKW and MaxOutputKW all match `Tools/windward_setup.py`; other fields not compared |
+| Data Assets with a Mesh | 0 of 14 (Material is also empty on all 14) |
+| Cel-shaded look | `MI_PP_CelShading`, an instance of the post-process material `M_PP_CelShading` with no scalar, vector or texture overrides. Applied as a post-process material (weight 1) on the one PostProcessVolume in `Ma`, which is enabled and unbound, so it covers the whole level. Runs before depth of field |
+
+## 5. Next up
+
+## 6. Change log
+- 2026-12-25: Level `Ma`: grid set to 48x32 and the empty duplicate WindwardSimulation actor deleted. Checked with a headless game run (55 buildings, 122 kW, 4809 t); not checked on screen. No code changed.
+- 2026-12-25: Read editor values through Unreal MCP and added "Editor values"; updated Snapshot, U7, X12 and the risks (two simulation actors confirmed, grid too small for the starting town). No game code or assets changed; not built.
 - 2026-12-25: Build command and headless run both succeeded (see Snapshot). `ue.bat` now logs full output (script lines were missing); `CLAUDE.md` uses `.\ue.bat`. No game code changed.
 - 2026-12-25: Added `Claude outputs/` and `cc_logs/` to `.gitignore`.
 - 2026-12-25: Moved `settings.json` to `.claude/`; checked it is valid with 19 Read deny rules, and that `Docs/` matches the commit. Build and headless run still to do.
