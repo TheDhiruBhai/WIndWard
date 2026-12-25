@@ -12,6 +12,7 @@
 - New simulation state must also be cleared in ResetToStartingTown().
 - Search first, then read only the matching lines. Do not read whole large files.
 - Use Unreal MCP only for assets, levels and in-editor checks. Never open .uasset or .umap as text.
+- Do not start Play through Unreal MCP, it froze the editor. Test headless, or ask me to press Play.
 - Do not commit or push unless asked.
 
 ## Commands
