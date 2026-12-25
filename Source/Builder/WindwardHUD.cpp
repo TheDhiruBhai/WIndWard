@@ -408,9 +408,8 @@ void AWindwardHUD::DrawTopBar(float S)
 		const float BX = X + 10.0f * S, BY = CY + CH - 11.0f * S, BW = PW - 20.0f * S, BH = 4.0f * S;
 		DrawRect(ColTrack, BX, BY, BW, BH);
 		float Off = 0.0f;
-		const float UsedClean = FMath::Max(0.0f, M.SunAndWindKW - M.WastedKW);
 		const TPair<float, FLinearColor> Parts[] = {
-			{ UsedClean, ColGood }, { M.FromBatteriesKW, FLinearColor(0.35f, 0.65f, 0.98f, 1.0f) },
+			{ M.SunAndWindKW, ColGood }, { M.FromBatteriesKW, FLinearColor(0.35f, 0.65f, 0.98f, 1.0f) },
 			{ M.FromCoalKW, FLinearColor(0.55f, 0.50f, 0.46f, 1.0f) }, { M.ShortfallKW, ColBad } };
 		for (const TPair<float, FLinearColor>& P : Parts)
 		{
@@ -583,7 +582,8 @@ void AWindwardHUD::DrawHoverCard(float S)
 	}
 	if (B.Data->PowerUseKW > 0.0f)
 	{
-		Lines.Add({ B.bDark ? FString(TEXT("Blackout")) : B.bConnectedToPower ? FString(TEXT("Powered")) : FString(TEXT("No power connection")),
+		const bool bNeverConnected = !B.bEverPowered && !B.bConnectedToPower;
+		Lines.Add({ B.bDark && !bNeverConnected ? FString(TEXT("Blackout")) : B.bConnectedToPower ? FString(TEXT("Powered")) : FString(TEXT("Not connected to power")),
 			B.bDark || !B.bConnectedToPower ? ColBad : ColMuted });
 	}
 
@@ -758,7 +758,7 @@ void AWindwardHUD::DrawInspectPanel(float S)
 			{
 				Line(FString::Printf(TEXT("   %+d  %s"), F[i].Amount, *F[i].Reason.ToString()), F[i].Amount >= 0 ? ColGood : ColBad);
 			}
-			Line(FString::Printf(TEXT("Power use %.1f kW%s"), D->PowerUseKW * (B.bInsulated ? 0.7f : 1.0f), B.bInsulated ? TEXT("  (insulated)") : TEXT("")), ColText);
+			Line(FString::Printf(TEXT("Power use %.1f kW%s"), D->PowerUseKW * (B.bInsulated ? Simulation->InsulatedPowerMultiplier : 1.0f), B.bInsulated ? TEXT("  (insulated)") : TEXT("")), ColText);
 			if (B.bRooftopSolar)
 			{
 				Line(TEXT("Rooftop solar fitted"), ColGood);
@@ -791,7 +791,8 @@ void AWindwardHUD::DrawInspectPanel(float S)
 	}
 	if (D->PowerUseKW > 0.0f && R != EWindwardRole::CoalPlant)
 	{
-		Line(B.bDark ? FString(TEXT("Blackout right now")) : B.bConnectedToPower ? FString(TEXT("Connected to power")) : FString(TEXT("Not connected to power")),
+		const bool bNeverConnected = !B.bEverPowered && !B.bConnectedToPower;
+		Line(B.bDark && !bNeverConnected ? FString(TEXT("Blackout right now")) : B.bConnectedToPower ? FString(TEXT("Connected to power")) : FString(TEXT("Not connected to power")),
 			B.bDark || !B.bConnectedToPower ? ColBad : ColMuted);
 	}
 

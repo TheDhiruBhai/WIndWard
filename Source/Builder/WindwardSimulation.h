@@ -113,6 +113,10 @@ struct FWindwardBuilding
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
 	bool bDark = false;
 
+	/** True once this building has received power. If false and its network has no source, being dark is not a town blackout. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	bool bEverPowered = false;
+
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
 	int32 BlackoutHoursThisMonth = 0;
 
@@ -842,6 +846,7 @@ private:
 	template <typename Fn> void ForEachPlumeCell(const FIntPoint& Origin, const FIntPoint& Size, float Pollution, int32 Radius, Fn&& Callback) const;
 	FWindwardBuilding* FindBuilding(int32 Id);
 	const FWindwardBuilding* FindBuilding(int32 Id) const;
+	/** Makes power now or could: sun, wind, open coal. A battery only stores power, so it is not a source. */
 	bool IsSource(const FWindwardBuilding& B) const;
 	float PowerUse(const FWindwardBuilding& B) const;
 	bool IsConductor(const FIntPoint& C) const;

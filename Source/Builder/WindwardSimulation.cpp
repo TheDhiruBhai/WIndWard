@@ -205,6 +205,11 @@ void AWindwardSimulation::StartNewGame()
 	BuildStartingTown();
 	bStartingTownPlaced = true;
 	RebuildNetworks();
+	for (FWindwardBuilding& B : Buildings)
+	{
+		// The starting town was already running, so losing power in the very first hour is a blackout too.
+		B.bEverPowered = B.bConnectedToPower;
+	}
 	RecalculateEnvironment();
 
 	// Market starts in the state that matches the starting town's happiness.
@@ -857,9 +862,15 @@ void AWindwardSimulation::StepHour()
 				C.bDark = true;
 				++C.BlackoutHoursThisMonth;
 				DarkKW += PowerUse(C);
+				// A blackout if its network has a source that falls short, or it lost power it once had.
+				bAnyBlackout |= C.bConnectedToPower || C.bEverPowered;
 			}
-			bAnyBlackout = true;
 			TotShort += Remaining;
+		}
+		for (int32 CI : Net.Consumers)
+		{
+			FWindwardBuilding& C = Buildings[CI];
+			C.bEverPowered |= !C.bDark;
 		}
 
 		// CO2 saved: clean power used instead of coal, shared between the sources.
@@ -937,7 +948,7 @@ void AWindwardSimulation::StepMonth()
 			const float Lost = FMath::Min(1.0f, static_cast<float>(B.BlackoutHoursThisMonth) / HoursPerMonth());
 			Income += B.Data->MonthlyIncome * (1.0f - Lost);
 		}
-		if (B.bPlayerBuilt && B.Data->Cost > 0)
+		if (B.bPlayerBuilt && B.IsBuilt() && B.Data->Cost > 0)
 		{
 			Costs += B.Data->Cost / UpkeepDivisor;
 		}
@@ -1236,7 +1247,7 @@ void AWindwardSimulation::RecalculateEnvironment()
 			Add(LOCTEXT("HMarket", "Market nearby"), MarketRing.Get(I));
 			Add(LOCTEXT("HPoll", "Pollution"), -FMath::RoundToInt(PollutionLayer.Get(I) * PollutionHappinessFactor));
 			Add(LOCTEXT("HNoise", "Noise"), -NoiseLayer.Get(I));
-			Add(LOCTEXT("HBlackout", "Blackout this month"), B.BlackoutHoursThisMonth > 0 ? -BlackoutPenalty : 0);
+			Add(LOCTEXT("HNoPower", "No power this month"), B.BlackoutHoursThisMonth > 0 ? -BlackoutPenalty : 0);
 			Add(LOCTEXT("HJobs", "Too few jobs in town"), UnemploymentHit);
 			Add(LOCTEXT("HClean", "Proud of clean power"), CleanPride);
 			Add(LOCTEXT("HClimate", "Worried: carbon budget running out"), bClimateWorry ? -ClimateWorryPenalty : 0);
@@ -1686,8 +1697,7 @@ bool AWindwardSimulation::IsSource(const FWindwardBuilding& B) const
 	switch (B.Data->Role)
 	{
 	case EWindwardRole::Solar:
-	case EWindwardRole::Wind:
-	case EWindwardRole::Battery:   return true;
+	case EWindwardRole::Wind:      return true;
 	case EWindwardRole::CoalPlant: return B.bOpen;
 	case EWindwardRole::Home:      return B.bRooftopSolar && B.bLivedIn;
 	default:                       return false;
@@ -2953,7 +2963,7 @@ void AWindwardSimulation::UpdateDayNightAndFog(float DeltaTime)
 		else if (H >= 15.0f && H < 18.5f)
 		{
 			const float Alpha = (H - 15.0f) / 3.5f;
-			TargetPitch = FMath::Lerp(-38.0f, -4.0f, Alpha);
+			TargetPitch = FMath::Lerp(-68.0f, -4.0f, Alpha);
 			TargetColor = FLinearColor(1.0f, 0.56f, 0.28f);
 			TargetIntensity = FMath::Lerp(7.0f, 2.0f, Alpha);
 		}
@@ -3284,11 +3294,11 @@ float AWindwardSimulation::MilestoneValue(int32 Index, float& Target) const
 	case 0: Target = 1; return Count([](const FWindwardBuilding& B) { return B.bPlayerBuilt && B.Data->Role == EWindwardRole::Wind; });
 	case 1: Target = 2; return Count([](const FWindwardBuilding& B) { return B.bPlayerBuilt && B.Data->Role == EWindwardRole::Park; });
 	case 2: Target = 3; return Count([](const FWindwardBuilding& B) { return B.bRooftopSolar; });
-	case 3: Target = 25; return Metrics.CleanPowerPercent;
+	case 3: Target = 25; return LastMonthCleanPercent;
 	case 4: Target = 5; return Count([](const FWindwardBuilding& B) { return B.bInsulated; });
 	case 5: Target = 1; return Count([](const FWindwardBuilding& B) { return B.Data->Role == EWindwardRole::Battery; });
 	case 6: Target = 250; return static_cast<float>(Metrics.Population);
-	case 7: Target = CleanPowerTarget; return Metrics.CleanPowerPercent;
+	case 7: Target = CleanPowerTarget; return LastMonthCleanPercent;
 	case 8: Target = 1; return Count([](const FWindwardBuilding& B) { return B.Data->Role == EWindwardRole::CoalPlant && !B.bOpen; });
 	case 9:
 	{
