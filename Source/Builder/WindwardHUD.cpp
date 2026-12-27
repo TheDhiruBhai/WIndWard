@@ -819,7 +819,7 @@ void AWindwardHUD::DrawInspectPanel(float S)
 		{
 			Actions.Add({ TEXT("Close the coal plant   (SDG 13)"), [Sim, Id]() { return Sim->SetCoalPlantOpen(Id, false); }, TEXT("Can't close it right now.") });
 		}
-		else
+		else if (!Sim->IsClimateEmergency())
 		{
 			Actions.Add({ FString::Printf(TEXT("Reopen coal plant   %d coins"), Sim->ReopenCoalCost), [Sim, Id]() { return Sim->SetCoalPlantOpen(Id, true); }, TEXT("Not enough money to reopen.") });
 		}
@@ -1013,11 +1013,11 @@ void AWindwardHUD::DrawMilestonePanel(float S)
 	FText Title, Hint;
 	float Progress = 0.0f;
 	FString ProgressText;
-	int32 Reward = 0, Index = 0, Total = 0;
+	int32 Index = 0, Total = 0;
 	UFont* Small = GEngine->GetSmallFont();
 	const float X = 16.0f * S, W = 270.0f * S;
 	const float Y = FMath::Max(OverlayPanelBottom, 300.0f * S);
-	if (!Simulation->GetCurrentMilestone(Title, Hint, Progress, ProgressText, Reward, Index, Total))
+	if (!Simulation->GetCurrentMilestone(Title, Hint, Progress, ProgressText, Index, Total))
 	{
 		DrawPanel(X - 8.0f * S, Y, W, 40.0f * S, PanelColor);
 		DrawLabel(TEXT("All milestones complete!"), X, Y + 10.0f * S, ColGood, Small, 1.1f * S);
@@ -1027,7 +1027,6 @@ void AWindwardHUD::DrawMilestonePanel(float S)
 	DrawPanel(X - 8.0f * S, Y, W, H, PanelColor);
 	DrawRect(FLinearColor(1.0f, 0.82f, 0.3f, 1.0f), X - 8.0f * S, Y, 4.0f * S, H);
 	DrawLabel(FString::Printf(TEXT("MILESTONE %d OF %d"), Index + 1, Total), X + 4.0f * S, Y + 8.0f * S, ColMuted, Small, 0.9f * S);
-	DrawLabel(FString::Printf(TEXT("+%d coins"), Reward), X + W - 90.0f * S, Y + 8.0f * S, FLinearColor(1.0f, 0.82f, 0.3f, 1.0f), Small, 0.95f * S);
 	DrawWrapped(Title.ToString(), X + 4.0f * S, Y + 26.0f * S, W - 24.0f * S, ColText, 1.2f * S, 19.0f * S);
 	DrawWrapped(Hint.ToString(), X + 4.0f * S, Y + 66.0f * S, W - 24.0f * S, ColMuted, 0.88f * S, 14.0f * S);
 	const float BX = X + 4.0f * S, BY = Y + H - 18.0f * S, BW = W - 24.0f * S - 80.0f * S;

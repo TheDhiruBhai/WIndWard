@@ -91,6 +91,10 @@ struct FWindwardBuilding
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
 	bool bOpen = true;
 
+	/** Coal plant: the climate emergency closed it, not the player, so it does not count for the milestone. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	bool bClosedByEmergency = false;
+
 	/** Placed by the player (counts embodied CO2 and refunds on removal). */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
 	bool bPlayerBuilt = false;
@@ -220,7 +224,7 @@ struct FWindwardMonthReport
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 Month = 0;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") EWindwardWind Wind = EWindwardWind::Medium;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 Money = 0;
-	/** Income minus costs. Money also changes by what the player spends and by milestone rewards. */
+	/** Income minus costs. Money also changes by what the player spends. */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 Net = 0;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") float CleanPercent = 0.0f;
 	/** All CO2 since the start of the game (coal + embodied). */
@@ -548,11 +552,29 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Goals")
 	float CarbonBudgetOverrideTonnes = 0.0f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Goals")
-	float LoseBelowHappiness = 20.0f;
+	/** Warn once when this share of the carbon budget is used. At 100% the climate emergency closes the coal plant. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Goals", meta = (ClampMin = "0", ClampMax = "1"))
+	float CarbonWarningAtBudgetShare = 0.8f;
 
+	/** The clean-power milestones use the average of this many full months, and wait until that many have passed. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Goals", meta = (ClampMin = "1"))
+	int32 CleanMilestoneMonths = 3;
+
+	/** The Goal 7 stars use the average of up to this many full months. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Goals", meta = (ClampMin = "1"))
+	int32 CleanStarsMonths = 12;
+
+	/** A month counts towards bankruptcy if it ends with money below minus this. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Goals", meta = (ClampMin = "0"))
+	int32 DebtLimit = 1000;
+
+	/** The game is lost after this many months in a row past the debt limit. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Goals", meta = (ClampMin = "1"))
+	int32 BankruptAfterMonths = 6;
+
+	/** Months past the debt limit (1 = the first) that show a warning. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Goals")
-	int32 LoseAfterMonthsInDebt = 12;
+	TArray<int32> BankruptcyWarningMonths = { 1, 3, 5 };
 
 	// ================= Road-driven grid (Cities: Skylines style) =================
 
@@ -616,9 +638,9 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Happiness", meta = (ClampMin = "0", ClampMax = "1"))
 	float MoveInChance = 0.25f;
 
-	/** Current milestone (the next thing to aim for) and its reward. Returns false once all are done. */
+	/** Current milestone (the next thing to aim for). Returns false once all are done. */
 	UFUNCTION(BlueprintPure, Category = "Windward|Milestones")
-	bool GetCurrentMilestone(FText& Title, FText& Hint, float& Progress, FString& ProgressText, int32& Reward, int32& Index, int32& Total) const;
+	bool GetCurrentMilestone(FText& Title, FText& Hint, float& Progress, FString& ProgressText, int32& Index, int32& Total) const;
 
 	UFUNCTION(BlueprintPure, Category = "Windward|Query")
 	void GetRoadCells(TArray<FIntPoint>& OutCells) const;
@@ -794,6 +816,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Windward|Actions")
 	bool SetCoalPlantOpen(int32 BuildingId, bool bInOpen);
 
+	/** True once the carbon budget has run out. Coal plants can then never open again. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Query")
+	bool IsClimateEmergency() const { return bClimateEmergency; }
+
 	// ================= Queries (HUD, hover cards, overlays) =================
 	UFUNCTION(BlueprintPure, Category = "Windward|Query")
 	FWindwardMetrics GetMetrics() const { return Metrics; }
@@ -880,6 +906,14 @@ private:
 	bool GrowOne(EWindwardZone Zone);
 	void RefreshMetrics();
 	void CheckGameEnd();
+	/** Warns near the end of the carbon budget and closes coal for good when it runs out. */
+	void CheckCarbonBudget();
+	/** Counts months past the debt limit and shows the warnings. Called once a month. */
+	void UpdateBankruptcy();
+	/** Clean share (0-100) of all power used in the last full months, up to MaxMonths or as many as exist. */
+	float AverageCleanPercent(int32 MaxMonths) const;
+	/** The same for the milestones: 0 until CleanMilestoneMonths full months exist. */
+	float MilestoneCleanPercent() const;
 	void Say(const TCHAR* Speaker, const TCHAR* Text, FName OnceFlag);
 
 	// ----- Helpers -----
@@ -1020,11 +1054,21 @@ private:
 	bool bNetworkDirty = true;
 	bool bEnvironmentDirty = true;
 	bool bGameOver = false;
-	int32 MonthsInDebt = 0;
+	/** Months in a row that ended past the debt limit. */
+	int32 MonthsPastDebtLimit = 0;
+	bool bClimateEmergency = false;
 	uint32 Seed = 1;
 	uint32 WeatherSeed = 1;
 	FWindwardMonthReport LastMonthReport;
 	TArray<bool> BlackoutMonths;
+
+	struct FCleanMonth
+	{
+		float CleanKWh = 0.0f;
+		float UsedKWh = 0.0f;
+	};
+	/** The last 12 full months of power, oldest first. */
+	TArray<FCleanMonth> CleanMonths;
 	TSet<FName> SaidFlags;
 
 	// Month-to-date accumulators (kWh, tonnes), already scaled to a calendar month by MonthScale()

@@ -5,7 +5,7 @@ The older GDD tracking table (different IDs, same letters) is in `HANDOVER_GDD_2
 
 **Status:** Done = coded, connected and tested. Untested = coded, no proof it was tested. Partial = something is missing. Missing = no code found.
 **Paths:** files are in `Source/Builder/`. `Sim` = WindwardSimulation.cpp, `Sim.h` = WindwardSimulation.h, `HUD` = WindwardHUD.cpp, `PC` = CityPlayerController.cpp.
-Line numbers in section 2 are from the 2026-12-24 audit, except rows T1-T3, N1, E1, W2, U1, U2, U7, X6, V2, X8, X10 and X13; if one is off, search by function name.
+Line numbers in section 2 are from the 2026-12-24 audit, except rows T1-T4, N1, E1, E2, W2, U1, U2, U7, X6, V2, X8, X10 and X13; if one is off, search by function name.
 
 ## 1. Snapshot
 
@@ -14,10 +14,10 @@ Line numbers in section 2 are from the 2026-12-24 audit, except rows T1-T3, N1, 
 | Date | 2026-12-27 (features audited 2026-12-24) |
 | Branch | `feature/metrics-and-mechanics` |
 | Commit and uncommitted files | See `git log` and `git status` |
-| Compiles | Yes. Editor build command run 2026-12-27 after the one-day-month change: succeeded, no compile errors |
+| Compiles | Yes. Editor build command run 2026-12-27 after the bankruptcy and climate emergency change: succeeded, no compile errors |
 | Headless run | Passed 2026-12-25 on UE 5.8. `.\ue.bat Scripts\test_unreal.py`: exit code 0, 583 assets under /Game (does not test game rules). `Ma` started with `-game -nullrhi`: "Windward started, grid 48x32, 55 buildings, demand 122 kW, carbon budget 4809 t (3206 t since the 48-month term, 2026-12-27), happiness 53, people 168", no "does not fit" warnings |
 | Tested | 2026-12-27: the user's 9-step play test all passed, and headless runs in `Ma` covered X2, X5, X10 and E1 (see the rows). F9 reset, carbon budget, power, blackout and upkeep tested headless 2026-12-25. No automated tests |
-| No actions | Headless 2026-12-27, one-day months: 1 month = 2157 coins, 88 t CO2; 12 months = 3884 coins, 1054 t; 48 months = 9140 coins, 4216 of 3206 t, then the game ends. Net +157 a month in 2025, +152 in 2026, +146 in 2027, +140 in 2028. 168 people and 55 buildings throughout, jobs 100%, no blackouts |
+| No actions | Headless 2026-12-27, seed 424242: 1 month = 2157 coins, 88 t CO2; 12 months = 3884 coins, 1054 t; 36 months = 7460 coins, 3162 t. Climate emergency halfway through month 37 at 3206 t, so CO2 stops there. After it the town has no power, no jobs and no income: 7477 coins to the end of month 48, and all 168 people have left by month 47 |
 
 Older test evidence: commit 0a2dbf1 (2026-12-12) records a headless run with matching monthly numbers. WindwardSimulation.cpp has changed in 7 commits since, so it does not prove the current build and does not count as a test for Done.
 
@@ -29,7 +29,7 @@ Older test evidence: commit 0a2dbf1 (2026-12-12) records a headless run with mat
 | T1 | One day = one month, with fuel, sales and CO2 x30 | Done | Sim:768 `StepHour`, Sim:1795 `MonthScale`, Sim:1788 `HoursSimulatedInMonthOf`; Sim.h:383 `DaysPerMonth` = 1, Sim.h:387 `HoursPerCalendarMonth` = 720 | Nothing found missing for fuel and CO2. Electricity sales do not exist yet (E3) | Headless in `Ma`, 2026-12-27: month 1 (16 hours, x45) and later months (24 hours, x30) each give 88 t and +157 coins. 6 months, reset, 1 month = the same month line and the same 55 buildings (all fields) as a fresh start. Turbine CO2 saved 133.44 t = 128 kW x 16 h x 30 + 300 kW x 8 h x 30, as by hand. Town dark for all of month 1 = 100% of income lost, not 16/24 |
 | T2 | 15-second day | Done | Sim:333 `Tick`; Sim.h:380 `SecondsPerGameHour` = 0.625 | Nothing found missing | Headless in `Ma` in real time at 1x, 2026-12-27: months ended 15.0 s apart; the first took 10 s because it starts at 08:00 |
 | T3 | 48-month term | Done | Sim:1512 `CheckGameEnd`; Sim.h:393 `EndYear` = 2028 | Nothing found missing. Win/lose rules are still the old ones (T4) | Headless in `Ma`, 2026-12-27: 48 month lines, the last after December 2028; skipping 3 more months did nothing |
-| T4 | New win/lose rules | Missing | Sim:1379 `CheckGameEnd` | Election, debt limit and climate emergency; old rules still run | Not tested |
+| T4 | New win/lose rules | Partial | Sim:1586 `CheckGameEnd`, Sim:1575 `UpdateBankruptcy`, Sim:1536 `CheckCarbonBudget`, Sim:746 `SetCoalPlantOpen`, HUD:822 (Reopen button); tuning in Sim.h: `DebtLimit` 1000, `BankruptAfterMonths` 6, `BankruptcyWarningMonths` 1, 3, 5, `CarbonWarningAtBudgetShare` 0.8 | Election. Until then low happiness cannot lose the game, and the end of month 48 still checks the four goals | Headless in `Ma`, 2026-12-27. `StartingMoney` -2000: warnings in months 1, 3 and 5, game over at the end of month 6 (-1058 coins). -1900: month 6 ends at -958, no game over, 48 months played. Emergency: one warning in month 30 (80%), coal closed once in month 37, 48 rows; reopening through `SetCoalPlantOpen` refused, no coins taken. Reset after the emergency, then 1 month = same month line and same 55 buildings as a fresh start, coal open. Hidden button and messages not checked on screen |
 
 ### Energy
 | ID | Feature | Status | Files and main function | What is missing | Tested how |
@@ -44,7 +44,7 @@ Older test evidence: commit 0a2dbf1 (2026-12-12) records a headless run with mat
 | ID | Feature | Status | Files and main function | What is missing | Tested how |
 |---|---|---|---|---|---|
 | E1 | Tax, industry income, coal fuel, upkeep | Done | Sim:964 `StepMonth` | Nothing found missing | Headless in `Ma`, 2026-12-27: 14 months with `WindwardTestTown` worked out by hand from the hourly coal figures; all 14 match the log. Example, month 6: tax 200 + industry 110 + market 50 - coal 105.6 MWh x 0.6 (63.36) - turbine upkeep 18 = 278.64, log +279. In months 4 and 7 families moved after the money was counted, so those use the people count from before the move. Yearly fuel rise fixed 2026-12-27: December pays the old price (month 12 +157, month 13 +152). 2026-12-25: no upkeep while a turbine is 30% built. Income lost to blackouts: a fully dark month 1 loses all of it (headless 2026-12-27) |
-| E2 | Milestone cash removed | Missing | Sim:3314 `CheckMilestones` | Milestones still pay cash, 3,060 coins in total | - |
+| E2 | Milestone cash removed | Done | Sim:3489 `CheckMilestones`, HUD:1011 `DrawMilestonePanel` | Nothing found missing | Headless in `Ma`, 2026-12-27: WindTest seed 1, turbine milestone reached in month 5 with no coins; money = start - turbine + monthly nets in all 48 months. Nine milestones reached in a scripted town, none paid. Panel without the coins text not checked on screen |
 | E3 | Electricity sales and 3 tariffs | Missing | None | All of it | - |
 | E4 | Generator owner: town, community, developer | Missing | None | All of it | - |
 | E5 | Loan and repayments | Missing | None | All of it | - |
@@ -76,7 +76,7 @@ Older test evidence: commit 0a2dbf1 (2026-12-12) records a headless run with mat
 | ID | Feature | Status | Files and main function | What is missing | Tested how |
 |---|---|---|---|---|---|
 | V1 | Pollution plumes and wind | Done | Sim:76 `ForEachPlumeCell`, Sim:1327 `UpdatePlumeFromMonth`, PC:974 `UpdatePlumePreview` | Nothing found missing | Play test by the user, 2026-12-27: step 8 passed. Smoke drift and push change every month in the headless logs |
-| V2 | Carbon budget | Done | Sim:127 `StartNewGame`, Sim:1430 `GetGoalStars` | Nothing found missing | Headless in `Ma`, 2026-12-27: budget is 3206 t (48 months) at the start and again after a reset. 2026-12-25: CO2 used adds up monthly and Goal 13 stars change with it |
+| V2 | Carbon budget | Done | Sim:127 `StartNewGame`, Sim:1430 `GetGoalStars` | Nothing found missing | Headless in `Ma`, 2026-12-27: budget is 3206 t (48 months) at the start and again after a reset; using it all triggers the climate emergency (T4). 2026-12-25: CO2 used adds up monthly and Goal 13 stars change with it |
 | V3 | Flood, heatwave, windless week, fuel shock | Missing | None (random calm days at Sim:673, steady fuel rise at Sim:864) | All four events | - |
 | V4 | Boiler failure and story beats | Missing | None | All of it | - |
 | V5 | Investor proposals and greenwashing | Missing | None | All of it | - |
@@ -109,14 +109,14 @@ Older test evidence: commit 0a2dbf1 (2026-12-12) records a headless run with mat
 | X3 | Parks raise happiness and clean smoke | Done | Sim:1079 `RecalculateEnvironment` | Nothing found missing | Play test by the user, 2026-12-27: step 5 passed |
 | X4 | Repair and insulate homes | Done | Sim:597 `RepairHome`, Sim:611 `InsulateHome` | Nothing found missing | Play test by the user, 2026-12-27: step 6 passed |
 | X5 | Families move out or in | Done | Sim:901-937 `StepMonth` | Nothing found missing | Headless in `Ma`, 2026-12-27: `MoveOutBelowHappiness` 100 = lived-in homes 42, 28, 20, 18; back at 25 = stayed 18; `MoveInAboveHappiness` 0 = 25, 31, 33; back at 60 = stayed 33. Also seen with the normal values in the 14-month test town run: 2 families moved in when happiness reached 60, 1 left later |
-| X6 | 10 milestones with tracker panel | Done | Sim:3281 `MilestoneValue`, Sim:3331 `CheckMilestones`, HUD:1011 `DrawMilestonePanel` | Still pays cash (see E2) | Play test by the user, 2026-12-27: step 8 passed. Headless: turbine milestone paid 150 coins once (2026-12-27); 25% clean power waited for the month to end (2026-12-25). The other milestones were not each tested headless |
+| X6 | 10 milestones with tracker panel | Done | Sim:3439 `MilestoneValue`, Sim:3489 `CheckMilestones`, Sim:1520 `AverageCleanPercent`, HUD:1011 `DrawMilestonePanel` | Nothing found missing. See the risk about "Close the coal plant" after an emergency | Play test by the user, 2026-12-27: step 8 passed, before the cash was removed. Headless the same day, scripted town with `CleanPowerTarget` 30: clean power was 42% and 32% in months 1 and 2, but both clean-power milestones waited for 3 full months. Closing coal by hand completed milestone 9; closing by emergency, with milestones 1-8 done, did not. Milestone 10 not tested |
 | X7 | Cosmetic walkers and cars | Done | WindwardCitizens.cpp:257 `TickComponent` | Nothing found missing | Play test by the user, 2026-12-27: step 1 passed |
 | X8 | Demo keys: F9 reset, F10 clean energy | Done | PC:890 `ResetDemoTown` (also a console command), Sim:2993 `ResetToStartingTown`, Sim:127 `StartNewGame`, HUD:98 and WindwardCitizens.cpp:100 `HandleGameReset`, PC:902 `DemoCleanEnergy` | Nothing found missing | Headless in `Ma`, 2026-12-25: 6 months, reset, 1 month gave the same month line and the same 55 buildings (all fields) as a fresh start; same result (58 buildings) with player roads, zones and a turbine. Reset after game over cleared the end banner, toasts, walkers and cars. F9 and F10 both confirmed working in play by the user, 2026-12-25 |
 | X9 | Noise terrain and unbounded map, off by default | Untested | Sim:1568 `GetTerrainAt`; Sim.h:309, 313 | Nothing found missing in the rules code | Not tested |
 | X10 | Build CO2 and carbon payback | Done | Sim:461 `PlaceBuilding`, Sim:1622 `GetCarbonPaybackMonths` | Nothing found missing | Changed 2026-12-27 to months, with output capped at the town's demand: play test by the user the same day showed 1.4 months, which matches 120 t / (122 kW x 720 h x 1 t/MWh) = 1.37. Before the change, headless in `Ma`, 2026-12-27: the `WindwardTestTown` turbine took CO2 used from 0 to exactly 120 t; month 1 then read 134 t = 120 + 13.6 t of coal. Payback starts at 26.3 days = 120 / (500 kW x 0.38 x 24 h x 1 t/MWh), as by hand, and is 0 once the saved CO2 passes 120 t |
 | X11 | Developer commands and screenshot flag | Untested | PC:845 `WindwardSkip`, PC:1078 `WindwardTestTown`, HUD:257 | Nothing found missing | Partly, headless 2026-12-27: `WindwardSkip` and `WindwardTestTown` work. Screenshot flag not tested |
 | X12 | Cel-shading look | Done | `Content/Material/MI_PP_CelShading` (parent `M_PP_CelShading`), applied by the PostProcessVolume in `Ma` | Nothing found missing; no code, so it only affects `Ma` | Play test by the user, 2026-12-27: step 1 passed. Setup read in editor 2026-12-25 (see Editor values) |
-| X13 | Repeatable economy test | Done | PC:1219 `WindwardEconTest`, PC:1149 `GetEconPlans` (plan table), Sim:393 `AdvanceToMonthEnd`, `FWindwardMonthReport` in Sim.h, Sim:1903 `NextWeatherRandom` | Two plans so far: Nothing and WindTest | Headless in `Ma`, 2026-12-27: Nothing = 48 rows, 9140 coins, 4216 t, identical file in a second run. WindTest seeds 1-5: turbine at (16,8), first power in month 5; from month 6 clean power is 39-41% in every calm month and 100% in every medium and strong month. The wind differs between all five seeds, the files are identical when repeated in reverse order, and Nothing has the same wind as WindTest (seeds 1 and 3). Demand = coal + clean in every row. 6 months, reset, 1 month still equals a fresh start |
+| X13 | Repeatable economy test | Done | PC:1219 `WindwardEconTest`, PC:1149 `GetEconPlans` (plan table), Sim:393 `AdvanceToMonthEnd`, `FWindwardMonthReport` in Sim.h, Sim:1903 `NextWeatherRandom` | Two plans so far: Nothing and WindTest | Headless in `Ma`, 2026-12-27: Nothing = 48 rows, 7477 coins, 3206 t since the climate emergency rule (before it 9140 coins, 4216 t, identical file in a second run). WindTest seeds 1-5: turbine at (16,8), first power in month 5; from month 6 clean power is 39-41% in every calm month and 100% in every medium and strong month. The wind differs between all five seeds, the files are identical when repeated in reverse order, and Nothing has the same wind as WindTest (seeds 1 and 3). Demand = coal + clean in every row. 6 months, reset, 1 month still equals a fresh start |
 
 ## 3. Known bugs and risks
 
@@ -126,9 +126,12 @@ Older test evidence: commit 0a2dbf1 (2026-12-12) records a headless run with mat
 **Risks**
 - **CO2 rate lags by up to a month.** It now shows last month's rate, so closing the coal plant changes the rate and the Goal 13 stars only at the next month end.
 - **Editor hung when starting play on 2026-12-25.** Start Play through Unreal MCP timed out and the editor stopped responding; cause not known. The headless game run of the same saved level worked.
-- **"Three stars on every goal" can fire early.** Milestone 10 and the Goal 7 stars still use the part-month clean share (`GetGoalStars`, Sim:1497), which now swings within each 15-second day. Left on purpose: a later change replaces this check. The two clean-power milestones use last month only, so they do not follow the design note below yet.
+- **"Close the coal plant" can become impossible.** After a climate emergency closes the plant, milestone 9 can never complete, so the tracker stays on it and milestone 10 cannot be reached. Needs a decision: skip it, or show it as failed.
+- **Goal 7 stars and the figure beside them differ.** Stars use the 12-month average, but the top bar and goals panel still show this month's clean power, so 100% can appear with few stars.
+- **An empty town scores 3 stars for jobs.** With nobody left there are no workers, so Jobs reads 100% (seen after the emergency, months 47-48).
+- **The no-action budget is hit exactly.** The budget equals 36.5 months of starting coal use, so rounding decides whether coal closes at 3206 t or one hour later at about 3210 t.
 - **Power overlay still shows never-connected buildings in blackout red.** `bDark` is checked before the "not connected" orange (WindwardSimulation.cpp, `RefreshOverlay` colours); only the hover card and inspect panel were changed.
-- **Numbers inside logic.** Milestone targets and rewards (WindwardSimulation.cpp:3281-3328), speeds (CityPlayerController.cpp:712).
+- **Numbers inside logic.** Milestone targets (WindwardSimulation.cpp, `MilestoneValue`), the 12 months of history (`StepMonth`), speeds (CityPlayerController.cpp:712).
 - **Carbon payback can still be optimistic (X10).** Each building is capped at the whole town's demand, so with several turbines or panels they each count the same demand.
 - **HLOD warning at startup.** The game run cannot load `HLODBuilderInstancingSettings` for `Content/Ma_HLOD0_Instancing`. No effect seen on the game rules.
 - **GameFeatureData error at startup.** The headless run logs two errors: Asset Manager settings have no entry for GameFeatureData. The run still exits 0.
@@ -155,8 +158,12 @@ Read through Unreal MCP on 2026-12-25 at b1968cc, level `Ma`; actor and grid row
 ## 5. Next up
 
 - Press Play and check on screen: the sun holds steady at 4x and 8x (U7).
+- Press Play and check on screen: milestone panel without coins, debt and climate messages, no Reopen button after the emergency (T4, E2).
+- Decide what happens to the "Close the coal plant" milestone after an emergency (X6).
+- Election, to finish T4.
 
 ## 6. Change log
+- 2026-12-27: Bankruptcy after 6 months in a row past the debt limit and climate emergency when the carbon budget runs out; low-happiness loss removed (T4). Milestones pay no coins (E2). Clean-power milestones use the last 3 full months, Goal 7 stars the last 12 or as many as exist (X6). Town messages and game over are now written to the log. Built and rules tested headless; HUD not checked on screen.
 - 2026-12-27: Added the `WindwardEconTest <Plan> [Seed]` command, which writes one CSV row a month (X13). Wind has its own random stream from `RandomSeed`, so building choices no longer change the weather; the same seed gives different wind than before this change. One wind level a month is now a design note. Payback in months confirmed in play (X10 Done). Built and tested headless.
 - 2026-12-27: One simulated day now stands for one month, over 48 months (T1, T2, T3). Energy and coal CO2 are scaled once, in `StepHour`; the CO2 rate shows last month's figure; blackout share uses the hours simulated that month. Fixed the fuel price rising a month early (E1). Carbon payback is in months and capped at the town's demand (X10). `ConstructionHoursPerCell` replaced by `BuildMonths` on the building Data Assets (W2). Sun holds its midday look at 4x and 8x (U7). Built and rules tested headless; sun and payback text not checked on screen.
 - 2026-12-27: Recorded test results. Play test (9 steps) passed: V1, W1, W2, U1, U2, X1, X3, X4, X6, X7 and X12 marked Done; N1 and the U7 sun confirmed in play. Headless: X2, X5, X10 and E1 marked Done, 12-month run added to Snapshot. Found one bug (fuel price a month early) and two risks. No game code changed; not rebuilt.

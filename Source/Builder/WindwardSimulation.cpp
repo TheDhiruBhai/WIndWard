@@ -195,8 +195,10 @@ void AWindwardSimulation::StartNewGame()
 	// ----- Money, month totals and last month's figures -----
 	Metrics = FWindwardMetrics();
 	Metrics.Money = StartingMoney;
-	MonthsInDebt = 0;
+	MonthsPastDebtLimit = 0;
+	bClimateEmergency = false;
 	BlackoutMonths.Reset();
+	CleanMonths.Reset();
 	LastMonthReport = FWindwardMonthReport();
 	MonthDemandKWh = 0.0f;
 	MonthUsedKWh = 0.0f;
@@ -748,7 +750,7 @@ bool AWindwardSimulation::SetCoalPlantOpen(int32 BuildingId, bool bInOpen)
 	{
 		return false;
 	}
-	if (bInOpen && !TrySpend(ReopenCoalCost))
+	if (bInOpen && (bClimateEmergency || !TrySpend(ReopenCoalCost)))
 	{
 		return false;
 	}
@@ -950,6 +952,7 @@ void AWindwardSimulation::StepHour()
 	++TotalHours;
 	UpdateConstruction();
 	RefreshMetrics();
+	CheckCarbonBudget();
 	CheckMilestones();
 	OnHourPassed.Broadcast(Metrics);
 
@@ -964,6 +967,11 @@ void AWindwardSimulation::StepHour()
 void AWindwardSimulation::StepMonth()
 {
 	LastMonthCleanPercent = MonthUsedKWh > 0.0f ? MonthCleanKWh / MonthUsedKWh * 100.0f : LastMonthCleanPercent;
+	CleanMonths.Add({ MonthCleanKWh, MonthUsedKWh });
+	if (CleanMonths.Num() > 12)
+	{
+		CleanMonths.RemoveAt(0);
+	}
 	LastMonthCO2Rate = MonthCoalCO2 * 12.0f;
 	BlackoutMonths.Add(MonthBlackoutHours > 0);
 	if (BlackoutMonths.Num() > 12)
@@ -1000,7 +1008,7 @@ void AWindwardSimulation::StepMonth()
 	}
 	Metrics.LastMonthNet = FMath::RoundToInt(Income - Costs);
 	Metrics.Money += Metrics.LastMonthNet;
-	MonthsInDebt = Metrics.Money < 0 ? MonthsInDebt + 1 : 0;
+	UpdateBankruptcy();
 
 	// ----- Carbon budget -----
 	CO2Committed += MonthCoalCO2;
@@ -1496,7 +1504,7 @@ void AWindwardSimulation::GetPlumeShape(float& DriftTowardDegrees, float& Downwi
 
 void AWindwardSimulation::GetGoalStars(int32& Goal7, int32& Goal9, int32& Goal11, int32& Goal13) const
 {
-	const float Clean = FMath::RoundToFloat(Metrics.CleanPowerPercent);
+	const float Clean = FMath::RoundToFloat(AverageCleanPercent(CleanStarsMonths));
 	const float CleanProgress = FMath::Min(Clean / FMath::Max(CleanPowerTarget, 1.0f), 1.0f) * (Metrics.BlackoutMonthsInLastYear > 0 ? 0.99f : 1.0f);
 	Goal7 = Stars(CleanProgress);
 	Goal9 = Stars(FMath::RoundToFloat(Metrics.JobsPercent) / FMath::Max(JobsTarget, 1.0f));
@@ -1509,6 +1517,72 @@ void AWindwardSimulation::GetGoalStars(int32& Goal7, int32& Goal9, int32& Goal11
 	Goal13 = Ratio <= 1.0f ? 3 : Ratio <= 1.25f ? 2 : Ratio <= 1.5f ? 1 : 0;
 }
 
+float AWindwardSimulation::AverageCleanPercent(int32 MaxMonths) const
+{
+	float Clean = 0.0f, Used = 0.0f;
+	for (int32 i = FMath::Max(0, CleanMonths.Num() - MaxMonths); i < CleanMonths.Num(); ++i)
+	{
+		Clean += CleanMonths[i].CleanKWh;
+		Used += CleanMonths[i].UsedKWh;
+	}
+	return Used > 0.0f ? Clean / Used * 100.0f : 0.0f;
+}
+
+float AWindwardSimulation::MilestoneCleanPercent() const
+{
+	return CleanMonths.Num() >= CleanMilestoneMonths ? AverageCleanPercent(CleanMilestoneMonths) : 0.0f;
+}
+
+void AWindwardSimulation::CheckCarbonBudget()
+{
+	// A town that starts without coal has no budget.
+	if (bClimateEmergency || Metrics.CarbonBudgetTonnes <= 0.0f)
+	{
+		return;
+	}
+	if (Metrics.CO2UsedTonnes < Metrics.CarbonBudgetTonnes)
+	{
+		if (Metrics.CO2UsedTonnes >= Metrics.CarbonBudgetTonnes * CarbonWarningAtBudgetShare)
+		{
+			Say(TEXT("Climate warning"), *FString::Printf(TEXT("%.0f%% of the carbon budget is used. When it runs out, the coal plant closes for good."),
+				CarbonWarningAtBudgetShare * 100.0f), TEXT("CarbonWarning"));
+		}
+		return;
+	}
+
+	bClimateEmergency = true;
+	bool bClosedNow = false;
+	for (FWindwardBuilding& B : Buildings)
+	{
+		if (B.Data->Role == EWindwardRole::CoalPlant && B.bOpen)
+		{
+			B.bOpen = false;
+			B.bClosedByEmergency = true;
+			bClosedNow = true;
+			UpdateVisual(B);
+		}
+	}
+	if (bClosedNow)
+	{
+		bNetworkDirty = true;
+		bEnvironmentDirty = true;
+	}
+	Say(TEXT("Climate emergency"), bClosedNow
+		? TEXT("The carbon budget is used up. The coal plant has been closed for good.")
+		: TEXT("The carbon budget is used up. The coal plant can never open again."), NAME_None);
+}
+
+void AWindwardSimulation::UpdateBankruptcy()
+{
+	MonthsPastDebtLimit = Metrics.Money < -DebtLimit ? MonthsPastDebtLimit + 1 : 0;
+	const int32 MonthsLeft = BankruptAfterMonths - MonthsPastDebtLimit;
+	if (MonthsLeft > 0 && BankruptcyWarningMonths.Contains(MonthsPastDebtLimit))
+	{
+		Say(TEXT("Debt warning"), *FString::Printf(TEXT("The town owes more than %d coins. If this lasts %d more month%s, an outside administrator takes over."),
+			DebtLimit, MonthsLeft, MonthsLeft == 1 ? TEXT("") : TEXT("s")), NAME_None);
+	}
+}
+
 void AWindwardSimulation::CheckGameEnd()
 {
 	if (bGameOver)
@@ -1519,15 +1593,10 @@ void AWindwardSimulation::CheckGameEnd()
 	bool bEnd = false;
 	bool bWon = false;
 	FText Reason;
-	if (MonthsInDebt >= LoseAfterMonthsInDebt)
+	if (MonthsPastDebtLimit >= BankruptAfterMonths)
 	{
 		bEnd = true;
-		Reason = LOCTEXT("LoseMoney", "The town ran out of money for a whole year.");
-	}
-	else if (Metrics.Population > 0 && Metrics.Happiness < LoseBelowHappiness)
-	{
-		bEnd = true;
-		Reason = LOCTEXT("LoseHappy", "Happiness fell below 20, and people left the island.");
+		Reason = LOCTEXT("LoseMoney", "An outside administrator has taken over the town.");
 	}
 	else if (Metrics.MonthsElapsed >= (EndYear - StartYear + 1) * 12)
 	{
@@ -1542,6 +1611,7 @@ void AWindwardSimulation::CheckGameEnd()
 	{
 		bGameOver = true;
 		bPaused = true;
+		UE_LOG(LogTemp, Display, TEXT("Windward game over after %d months | %s"), Metrics.MonthsElapsed, *Reason.ToString());
 		OnGameEnded.Broadcast(bWon, Reason);
 	}
 }
@@ -1556,6 +1626,7 @@ void AWindwardSimulation::Say(const TCHAR* Speaker, const TCHAR* Text, FName Onc
 		}
 		SaidFlags.Add(OnceFlag);
 	}
+	UE_LOG(LogTemp, Display, TEXT("Windward message, month %d | %s: %s"), static_cast<int32>(FMath::Max<int64>(TotalHours - 1, 0) / HoursPerMonth()) + 1, Speaker, Text);
 	OnMessage.Broadcast(FText::FromString(Speaker), FText::FromString(Text));
 	if (bShowDebugOnScreen && GEngine)
 	{
@@ -3381,12 +3452,12 @@ float AWindwardSimulation::MilestoneValue(int32 Index, float& Target) const
 	case 0: Target = 1; return Count([](const FWindwardBuilding& B) { return B.bPlayerBuilt && B.Data->Role == EWindwardRole::Wind; });
 	case 1: Target = 2; return Count([](const FWindwardBuilding& B) { return B.bPlayerBuilt && B.Data->Role == EWindwardRole::Park; });
 	case 2: Target = 3; return Count([](const FWindwardBuilding& B) { return B.bRooftopSolar; });
-	case 3: Target = 25; return LastMonthCleanPercent;
+	case 3: Target = 25; return MilestoneCleanPercent();
 	case 4: Target = 5; return Count([](const FWindwardBuilding& B) { return B.bInsulated; });
 	case 5: Target = 1; return Count([](const FWindwardBuilding& B) { return B.Data->Role == EWindwardRole::Battery; });
 	case 6: Target = 250; return static_cast<float>(Metrics.Population);
-	case 7: Target = CleanPowerTarget; return LastMonthCleanPercent;
-	case 8: Target = 1; return Count([](const FWindwardBuilding& B) { return B.Data->Role == EWindwardRole::CoalPlant && !B.bOpen; });
+	case 7: Target = CleanPowerTarget; return MilestoneCleanPercent();
+	case 8: Target = 1; return Count([](const FWindwardBuilding& B) { return B.Data->Role == EWindwardRole::CoalPlant && !B.bOpen && !B.bClosedByEmergency; });
 	case 9:
 	{
 		int32 G7, G9, G11, G13;
@@ -3400,18 +3471,18 @@ float AWindwardSimulation::MilestoneValue(int32 Index, float& Target) const
 
 namespace
 {
-	struct FMilestoneText { const TCHAR* Title; const TCHAR* Hint; int32 Reward; const TCHAR* Unit; };
+	struct FMilestoneText { const TCHAR* Title; const TCHAR* Hint; const TCHAR* Unit; };
 	const FMilestoneText GMilestones[] = {
-		{ TEXT("Build your first wind turbine"), TEXT("SDG 7: pick a turbine in Build and place it beside a road."), 150, TEXT("") },
-		{ TEXT("Plant two parks"), TEXT("SDG 11: parks lift happiness and soak up smoke."), 60, TEXT("") },
-		{ TEXT("Fit rooftop solar on 3 homes"), TEXT("SDG 7: Select tool, click a home, Add rooftop solar."), 100, TEXT("") },
-		{ TEXT("Reach 25% clean power"), TEXT("SDG 7: more turbines and solar. Watch the power card."), 200, TEXT("%") },
-		{ TEXT("Insulate 5 homes"), TEXT("SDG 7 + 11: insulated homes use less power and are happier."), 100, TEXT("") },
-		{ TEXT("Build a community battery"), TEXT("SDG 7: store spare sun and wind for the night."), 200, TEXT("") },
-		{ TEXT("Grow to 250 people"), TEXT("SDG 11: zone homes along roads and keep people happy."), 250, TEXT(" people") },
-		{ TEXT("Reach the clean power target"), TEXT("SDG 7: enough clean power to carry the town most hours."), 400, TEXT("%") },
-		{ TEXT("Close the coal plant"), TEXT("SDG 13: Select tool, click the coal plant, Close it."), 600, TEXT("") },
-		{ TEXT("Three stars on every goal"), TEXT("All four SDGs at their targets at once."), 1000, TEXT(" stars") },
+		{ TEXT("Build your first wind turbine"), TEXT("SDG 7: pick a turbine in Build and place it beside a road."), TEXT("") },
+		{ TEXT("Plant two parks"), TEXT("SDG 11: parks lift happiness and soak up smoke."), TEXT("") },
+		{ TEXT("Fit rooftop solar on 3 homes"), TEXT("SDG 7: Select tool, click a home, Add rooftop solar."), TEXT("") },
+		{ TEXT("Reach 25% clean power"), TEXT("SDG 7: more turbines and solar. Watch the power card."), TEXT("%") },
+		{ TEXT("Insulate 5 homes"), TEXT("SDG 7 + 11: insulated homes use less power and are happier."), TEXT("") },
+		{ TEXT("Build a community battery"), TEXT("SDG 7: store spare sun and wind for the night."), TEXT("") },
+		{ TEXT("Grow to 250 people"), TEXT("SDG 11: zone homes along roads and keep people happy."), TEXT(" people") },
+		{ TEXT("Reach the clean power target"), TEXT("SDG 7: enough clean power to carry the town most hours."), TEXT("%") },
+		{ TEXT("Close the coal plant"), TEXT("SDG 13: Select tool, click the coal plant, Close it."), TEXT("") },
+		{ TEXT("Three stars on every goal"), TEXT("All four SDGs at their targets at once."), TEXT(" stars") },
 	};
 }
 
@@ -3427,14 +3498,12 @@ void AWindwardSimulation::CheckMilestones()
 			return;
 		}
 		const FMilestoneText& M = GMilestones[MilestoneIndex];
-		Metrics.Money += M.Reward;
-		OnMessage.Broadcast(FText::FromString(TEXT("Milestone reached")),
-			FText::FromString(FString::Printf(TEXT("%s   +%d coins"), M.Title, M.Reward)));
+		Say(TEXT("Milestone reached"), M.Title, NAME_None);
 		++MilestoneIndex;
 	}
 }
 
-bool AWindwardSimulation::GetCurrentMilestone(FText& Title, FText& Hint, float& Progress, FString& ProgressText, int32& Reward, int32& Index, int32& Total) const
+bool AWindwardSimulation::GetCurrentMilestone(FText& Title, FText& Hint, float& Progress, FString& ProgressText, int32& Index, int32& Total) const
 {
 	Total = UE_ARRAY_COUNT(GMilestones);
 	Index = MilestoneIndex;
@@ -3447,7 +3516,6 @@ bool AWindwardSimulation::GetCurrentMilestone(FText& Title, FText& Hint, float& 
 	const float Value = MilestoneValue(MilestoneIndex, Target);
 	Title = FText::FromString(M.Title);
 	Hint = FText::FromString(M.Hint);
-	Reward = M.Reward;
 	Progress = Target > 0.0f ? FMath::Clamp(Value / Target, 0.0f, 1.0f) : 0.0f;
 	ProgressText = FString::Printf(TEXT("%.0f / %.0f%s"), FMath::Min(Value, Target), Target, M.Unit);
 	return true;
