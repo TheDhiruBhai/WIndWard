@@ -200,6 +200,9 @@ void AWindwardSimulation::StartNewGame()
 	BlackoutMonths.Reset();
 	CleanMonths.Reset();
 	LastMonthReport = FWindwardMonthReport();
+	LedgerHistory.Reset();
+	CurrentLedger = FWindwardLedger();
+	CurrentLedger.Month = 1;
 	MonthDemandKWh = 0.0f;
 	MonthUsedKWh = 0.0f;
 	MonthCleanKWh = 0.0f;
@@ -484,7 +487,7 @@ int32 AWindwardSimulation::PlaceBuilding(UWindwardBuildingData* Data, FIntPoint 
 
 	if (bPlayerBuilt)
 	{
-		Metrics.Money -= Data->Cost;
+		AddLedger(TEXT("Building"), LOCTEXT("LedgerBuilding", "New buildings"), -Data->Cost, true);
 		CO2Committed += Data->EmbodiedCO2Tonnes;
 	}
 
@@ -537,7 +540,7 @@ bool AWindwardSimulation::RemoveBuilding(int32 BuildingId)
 	const FWindwardBuilding& B = Buildings[Index];
 	if (B.bPlayerBuilt)
 	{
-		Metrics.Money += B.Data->Cost / 2;
+		AddLedger(TEXT("Refund"), LOCTEXT("LedgerRefund", "Demolition refunds"), B.Data->Cost / 2, true);
 	}
 	for (int32 Y = B.Origin.Y; Y < B.Origin.Y + B.Size.Y; ++Y)
 	{
@@ -586,7 +589,7 @@ int32 AWindwardSimulation::AddRoadCells(const TArray<FIntPoint>& Cells, bool bCh
 		const FIntPoint I = C;
 		if (!RoadLayer.Get(I))
 		{
-			if (bChargeCost && !TrySpend(RoadCostPerCell))
+			if (bChargeCost && !TrySpend(RoadCostPerCell, TEXT("Roads"), LOCTEXT("LedgerRoads", "Roads")))
 			{
 				break;
 			}
@@ -627,7 +630,7 @@ int32 AWindwardSimulation::AddPowerLineCells(const TArray<FIntPoint>& Cells, boo
 		{
 			continue;
 		}
-		if (bChargeCost && !TrySpend(PowerLineCostPerCell))
+		if (bChargeCost && !TrySpend(PowerLineCostPerCell, TEXT("PowerLines"), LOCTEXT("LedgerPowerLines", "Power lines")))
 		{
 			break;
 		}
@@ -705,7 +708,7 @@ int32 AWindwardSimulation::PaintZone(const TArray<FIntPoint>& Cells, EWindwardZo
 bool AWindwardSimulation::RepairHome(int32 BuildingId)
 {
 	FWindwardBuilding* B = FindBuilding(BuildingId);
-	if (!B || B->Data->Role != EWindwardRole::Home || B->bLivedIn || !TrySpend(RepairCost))
+	if (!B || B->Data->Role != EWindwardRole::Home || B->bLivedIn || !TrySpend(RepairCost, TEXT("Repairs"), LOCTEXT("LedgerRepairs", "Home repairs")))
 	{
 		return false;
 	}
@@ -719,7 +722,7 @@ bool AWindwardSimulation::RepairHome(int32 BuildingId)
 bool AWindwardSimulation::InsulateHome(int32 BuildingId)
 {
 	FWindwardBuilding* B = FindBuilding(BuildingId);
-	if (!B || B->Data->Role != EWindwardRole::Home || !B->bLivedIn || B->bInsulated || !TrySpend(InsulateCost))
+	if (!B || B->Data->Role != EWindwardRole::Home || !B->bLivedIn || B->bInsulated || !TrySpend(InsulateCost, TEXT("Insulation"), LOCTEXT("LedgerInsulation", "Insulation")))
 	{
 		return false;
 	}
@@ -732,7 +735,7 @@ bool AWindwardSimulation::InsulateHome(int32 BuildingId)
 bool AWindwardSimulation::AddRooftopSolar(int32 BuildingId)
 {
 	FWindwardBuilding* B = FindBuilding(BuildingId);
-	if (!B || B->Data->Role != EWindwardRole::Home || !B->bLivedIn || B->bRooftopSolar || !TrySpend(RooftopSolarCost))
+	if (!B || B->Data->Role != EWindwardRole::Home || !B->bLivedIn || B->bRooftopSolar || !TrySpend(RooftopSolarCost, TEXT("RooftopSolar"), LOCTEXT("LedgerRooftopSolar", "Rooftop solar")))
 	{
 		return false;
 	}
@@ -750,7 +753,7 @@ bool AWindwardSimulation::SetCoalPlantOpen(int32 BuildingId, bool bInOpen)
 	{
 		return false;
 	}
-	if (bInOpen && (bClimateEmergency || !TrySpend(ReopenCoalCost)))
+	if (bInOpen && (bClimateEmergency || !TrySpend(ReopenCoalCost, TEXT("ReopenCoal"), LOCTEXT("LedgerReopenCoal", "Reopening the coal plant"))))
 	{
 		return false;
 	}
@@ -988,26 +991,65 @@ void AWindwardSimulation::StepMonth()
 	const int32 HoursInEndedMonth = HoursSimulatedInMonthOf(EndedMonthHour);
 	const int32 YearsIn = static_cast<int32>(EndedMonthHour / HoursPerMonth()) / 12;
 	const float FuelPrice = CoalFuelCostPerMWh * FMath::Pow(1.0f + FuelPriceRisePerYear, static_cast<float>(YearsIn));
-	float Income = static_cast<float>(TaxPerEmployedWorker * Metrics.Employed);
-	float Costs = MonthCoalKWh / 1000.0f * FuelPrice;
+	const int32 Tax = TaxPerEmployedWorker * Metrics.Employed;
+	const float CoalFuel = MonthCoalKWh / 1000.0f * FuelPrice;
+	float Business = 0.0f;
+	float Upkeep = 0.0f;
+	float Income = static_cast<float>(Tax);
+	float Costs = CoalFuel;
 	for (const FWindwardBuilding& B : Buildings)
 	{
 		if (B.Data->MonthlyIncome > 0 && B.IsBuilt())
 		{
 			const float Lost = FMath::Min(1.0f, static_cast<float>(B.BlackoutHoursThisMonth) / HoursInEndedMonth);
-			Income += B.Data->MonthlyIncome * (1.0f - Lost);
+			const float Earned = B.Data->MonthlyIncome * (1.0f - Lost);
+			Income += Earned;
+			Business += Earned;
 		}
 		if (B.bPlayerBuilt && B.IsBuilt() && B.Data->Cost > 0)
 		{
 			Costs += B.Data->Cost / UpkeepDivisor;
+			Upkeep += B.Data->Cost / UpkeepDivisor;
 		}
 	}
-	if (Metrics.Market != EWindwardMarketState::Empty)
-	{
-		Income += HomesInMarketRing * MarketIncomePerHomeInRing;
-	}
+	const int32 MarketIncome = Metrics.Market != EWindwardMarketState::Empty ? HomesInMarketRing * MarketIncomePerHomeInRing : 0;
+	Income += MarketIncome;
 	Metrics.LastMonthNet = FMath::RoundToInt(Income - Costs);
-	Metrics.Money += Metrics.LastMonthNet;
+
+	// Each line is rounded on its own, so the largest one takes any difference from the rounded net.
+	FWindwardLedgerLine MonthLines[] = {
+		{ TEXT("Tax"), LOCTEXT("LedgerTax", "Tax from workers"), Tax, false },
+		{ TEXT("Business"), LOCTEXT("LedgerBusiness", "Business income"), FMath::RoundToInt(Business), false },
+		{ TEXT("Market"), LOCTEXT("LedgerMarket", "Market"), MarketIncome, false },
+		{ TEXT("CoalFuel"), LOCTEXT("LedgerCoalFuel", "Coal fuel"), -FMath::RoundToInt(CoalFuel), false },
+		{ TEXT("Upkeep"), LOCTEXT("LedgerUpkeep", "Upkeep"), -FMath::RoundToInt(Upkeep), false },
+	};
+	int32 LineSum = 0;
+	FWindwardLedgerLine* Largest = &MonthLines[0];
+	for (FWindwardLedgerLine& Line : MonthLines)
+	{
+		LineSum += Line.Amount;
+		if (FMath::Abs(Line.Amount) > FMath::Abs(Largest->Amount))
+		{
+			Largest = &Line;
+		}
+	}
+	Largest->Amount += Metrics.LastMonthNet - LineSum;
+	for (const FWindwardLedgerLine& Line : MonthLines)
+	{
+		AddLedger(Line.Key, Line.Label, Line.Amount, Line.bOneOff);
+	}
+
+	// Close this month's ledger and start the next one.
+	CurrentLedger.Net = Metrics.LastMonthNet;
+	const int32 NextLedgerMonth = CurrentLedger.Month + 1;
+	LedgerHistory.Add(MoveTemp(CurrentLedger));
+	while (LedgerHistory.Num() > FMath::Max(1, LedgerMonthsKept))
+	{
+		LedgerHistory.RemoveAt(0);
+	}
+	CurrentLedger = FWindwardLedger();
+	CurrentLedger.Month = NextLedgerMonth;
 	UpdateBankruptcy();
 
 	// ----- Carbon budget -----
@@ -1976,13 +2018,29 @@ float AWindwardSimulation::NextWeatherRandom()
 	return StepRandomStream(WeatherSeed);
 }
 
-bool AWindwardSimulation::TrySpend(int32 Amount)
+void AWindwardSimulation::AddLedger(FName Key, const FText& Label, int32 Amount, bool bOneOff)
+{
+	if (Amount == 0)
+	{
+		return;
+	}
+	Metrics.Money += Amount;
+	FWindwardLedgerLine* Line = CurrentLedger.Lines.FindByPredicate(
+		[&](const FWindwardLedgerLine& L) { return L.Key == Key && L.bOneOff == bOneOff; });
+	if (!Line)
+	{
+		Line = &CurrentLedger.Lines.Add_GetRef({ Key, Label, 0, bOneOff });
+	}
+	Line->Amount += Amount;
+}
+
+bool AWindwardSimulation::TrySpend(int32 Amount, FName Key, const FText& Label)
 {
 	if (Metrics.Money < Amount)
 	{
 		return false;
 	}
-	Metrics.Money -= Amount;
+	AddLedger(Key, Label, -Amount, true);
 	return true;
 }
 
@@ -3436,6 +3494,12 @@ void AWindwardSimulation::UpdateConstruction()
 	}
 }
 
+namespace
+{
+	/** Place of "Close the coal plant" in GMilestones. */
+	constexpr int32 GCloseCoalMilestone = 8;
+}
+
 float AWindwardSimulation::MilestoneValue(int32 Index, float& Target) const
 {
 	auto Count = [&](TFunctionRef<bool(const FWindwardBuilding&)> Pred)
@@ -3457,7 +3521,7 @@ float AWindwardSimulation::MilestoneValue(int32 Index, float& Target) const
 	case 5: Target = 1; return Count([](const FWindwardBuilding& B) { return B.Data->Role == EWindwardRole::Battery; });
 	case 6: Target = 250; return static_cast<float>(Metrics.Population);
 	case 7: Target = CleanPowerTarget; return MilestoneCleanPercent();
-	case 8: Target = 1; return Count([](const FWindwardBuilding& B) { return B.Data->Role == EWindwardRole::CoalPlant && !B.bOpen && !B.bClosedByEmergency; });
+	case GCloseCoalMilestone: Target = 1; return Count([](const FWindwardBuilding& B) { return B.Data->Role == EWindwardRole::CoalPlant && !B.bOpen && !B.bClosedByEmergency; });
 	case 9:
 	{
 		int32 G7, G9, G11, G13;
@@ -3495,6 +3559,13 @@ void AWindwardSimulation::CheckMilestones()
 		const float Value = MilestoneValue(MilestoneIndex, Target);
 		if (Value < Target)
 		{
+			if (MilestoneIndex == GCloseCoalMilestone && bClimateEmergency)
+			{
+				// The player can no longer close it, so do not leave the tracker stuck here.
+				Say(TEXT("Milestone missed"), TEXT("the climate emergency closed the plant for you"), NAME_None);
+				++MilestoneIndex;
+				continue;
+			}
 			return;
 		}
 		const FMilestoneText& M = GMilestones[MilestoneIndex];

@@ -242,6 +242,35 @@ struct FWindwardMonthReport
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 BlackoutHours = 0;
 };
 
+/** One kind of income or cost in a month. */
+USTRUCT(BlueprintType)
+struct FWindwardLedgerLine
+{
+	GENERATED_BODY()
+
+	/** Fixed name for code and CSV files, e.g. "Tax". */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Money") FName Key;
+	/** Name shown to the player. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Money") FText Label;
+	/** Whole coins. Above 0 = income, below 0 = cost. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Money") int32 Amount = 0;
+	/** True for something the player did (building, repairs, refunds), false for monthly income and costs. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Money") bool bOneOff = false;
+};
+
+/** Every money change in one month. All lines together = the change in money that month. */
+USTRUCT(BlueprintType)
+struct FWindwardLedger
+{
+	GENERATED_BODY()
+
+	/** 1 = the first month of the game. 0 = no month has finished yet. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Money") int32 Month = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Money") TArray<FWindwardLedgerLine> Lines;
+	/** Monthly income minus monthly costs, without one-off lines (same as LastMonthNet). 0 until the month ends. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Money") int32 Net = 0;
+};
+
 /** A building the level designer places in the starting town. */
 USTRUCT(BlueprintType)
 struct FWindwardStartingBuilding
@@ -498,6 +527,10 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money")
 	int32 ReopenCoalCost = 300;
+
+	/** Finished months the money ledger keeps. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money", meta = (ClampMin = "1"))
+	int32 LedgerMonthsKept = 48;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Happiness")
 	int32 BaseHappiness = 50;
@@ -757,6 +790,18 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Windward|Time")
 	FWindwardMonthReport GetLastMonthReport() const { return LastMonthReport; }
 
+	/** Money lines of the last finished month. Month is 0 if none has finished yet. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Money")
+	FWindwardLedger GetLastLedger() const { return LedgerHistory.Num() > 0 ? LedgerHistory.Last() : FWindwardLedger(); }
+
+	/** The month being played: one-off lines so far. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Money")
+	FWindwardLedger GetCurrentLedger() const { return CurrentLedger; }
+
+	/** Finished months, oldest first. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Money")
+	TArray<FWindwardLedger> GetLedgerHistory() const { return LedgerHistory; }
+
 	// ================= Building =================
 	/** Returns true if it fits. OutReason is the one-line message for the placement preview. */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
@@ -948,7 +993,10 @@ private:
 	float NextRandom();
 	/** Random numbers for wind only, so what the player builds cannot change the weather. */
 	float NextWeatherRandom();
-	bool TrySpend(int32 Amount);
+	/** The only place money changes after the start. Adds to this month's line with the same Key. */
+	void AddLedger(FName Key, const FText& Label, int32 Amount, bool bOneOff);
+	/** Pays a one-off cost, or returns false if there is not enough money. */
+	bool TrySpend(int32 Amount, FName Key, const FText& Label);
 	float OutputNow(const FWindwardBuilding& B, float SunFactor, float WindF) const;
 	void SpawnRoadVisual(const FIntPoint& Cell);
 	void OrientRoadVisual(const FIntPoint& Cell);
@@ -986,6 +1034,8 @@ private:
 	};
 	TArray<FBuildPop> Pops;
 	int32 LastSpinWind = -1;
+	/** A property so the console command "set" can jump to a milestone in tests. */
+	UPROPERTY()
 	int32 MilestoneIndex = 0;
 	/** False while the starting town is laid out (those buildings are already standing). */
 	bool bStartingTownPlaced = false;
@@ -1060,6 +1110,11 @@ private:
 	uint32 Seed = 1;
 	uint32 WeatherSeed = 1;
 	FWindwardMonthReport LastMonthReport;
+	UPROPERTY()
+	FWindwardLedger CurrentLedger;
+	/** Finished months, oldest first, at most LedgerMonthsKept. */
+	UPROPERTY()
+	TArray<FWindwardLedger> LedgerHistory;
 	TArray<bool> BlackoutMonths;
 
 	struct FCleanMonth

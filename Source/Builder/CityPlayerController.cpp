@@ -92,6 +92,7 @@ void ACityPlayerController::SetupInputComponent()
 	InputComponent->BindKey(EKeys::Zero, IE_Pressed, this, &ACityPlayerController::SelectInspectMode);
 	InputComponent->BindKey(EKeys::O, IE_Pressed, this, &ACityPlayerController::CycleOverlay);
 	InputComponent->BindKey(EKeys::G, IE_Pressed, this, &ACityPlayerController::ToggleGoalsPanel);
+	InputComponent->BindKey(EKeys::M, IE_Pressed, this, &ACityPlayerController::ToggleTownHallPanel);
 	InputComponent->BindKey(EKeys::F9, IE_Pressed, this, &ACityPlayerController::ResetDemoTown);
 	InputComponent->BindKey(EKeys::F10, IE_Pressed, this, &ACityPlayerController::DemoCleanEnergy);
 }
@@ -877,7 +878,15 @@ void ACityPlayerController::ToggleGoalsPanel()
 {
 	if (AWindwardHUD* Hud = Cast<AWindwardHUD>(GetHUD()))
 	{
-		Hud->bShowGoalsPanel = !Hud->bShowGoalsPanel;
+		Hud->ToggleGoalsPanel();
+	}
+}
+
+void ACityPlayerController::ToggleTownHallPanel()
+{
+	if (AWindwardHUD* Hud = Cast<AWindwardHUD>(GetHUD()))
+	{
+		Hud->ToggleTownHallPanel();
 	}
 }
 
@@ -1238,6 +1247,7 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed)
 
 	const FIntPoint GridSize(GridManager->GridSizeX, GridManager->GridSizeY);
 	FString Csv = TEXT("Month,Wind,Money,Net,CleanPercent,CO2Total,DemandMWh,CoalMWh,CleanMWh,Happiness,Workers,Employed,People,BlackoutHours\n");
+	FString LedgerCsv = TEXT("Month,Key,Amount,OneOff\n");
 	int32 Rows = 0;
 	int32 FailedSteps = 0;
 	while (true)
@@ -1256,15 +1266,26 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed)
 		const FWindwardMonthReport R = Simulation->GetLastMonthReport();
 		Csv += FString::Printf(TEXT("%d,%s,%d,%d,%.1f,%.2f,%.2f,%.2f,%.2f,%.1f,%d,%d,%d,%d\n"), R.Month, EconWindName(R.Wind), R.Money, R.Net,
 			R.CleanPercent, R.CO2TotalTonnes, R.DemandMWh, R.CoalMWh, R.CleanMWh, R.Happiness, R.Workers, R.Employed, R.People, R.BlackoutHours);
+		const FWindwardLedger Ledger = Simulation->GetLastLedger();
+		for (const FWindwardLedgerLine& L : Ledger.Lines)
+		{
+			LedgerCsv += FString::Printf(TEXT("%d,%s,%d,%d\n"), Ledger.Month, *L.Key.ToString(), L.Amount, L.bOneOff ? 1 : 0);
+		}
 		++Rows;
 	}
 
-	const FString File = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("EconTest")
-		/ FString::Printf(TEXT("%s_%d.csv"), Found->Name, Simulation->RandomSeed));
-	if (!FFileHelper::SaveStringToFile(Csv, *File, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+	const FString BasePath = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("EconTest")
+		/ FString::Printf(TEXT("%s_%d"), Found->Name, Simulation->RandomSeed));
+	const FString File = BasePath + TEXT(".csv");
+	const FString LedgerFile = BasePath + TEXT("_ledger.csv");
+	const TPair<const FString*, const FString*> Outputs[] = { { &File, &Csv }, { &LedgerFile, &LedgerCsv } };
+	for (const TPair<const FString*, const FString*>& Out : Outputs)
 	{
-		UE_LOG(LogTemp, Error, TEXT("WindwardEconTest: could not write %s (is it open in another program?)"), *File);
-		return;
+		if (!FFileHelper::SaveStringToFile(*Out.Value, **Out.Key, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+		{
+			UE_LOG(LogTemp, Error, TEXT("WindwardEconTest: could not write %s (is it open in another program?)"), **Out.Key);
+			return;
+		}
 	}
 	const FWindwardMonthReport Last = Simulation->GetLastMonthReport();
 	UE_LOG(LogTemp, Display, TEXT("WindwardEconTest: %s seed %d | %d months | money %d | CO2 %.0f t | %d failed actions | %s"),

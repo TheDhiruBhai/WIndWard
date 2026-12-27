@@ -30,6 +30,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|UI")
 	bool bShowGoalsPanel = false;
 
+	/** The Town Hall panel with the money ledger (M, or click the Money card). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|UI")
+	bool bShowTownHallPanel = false;
+
 	/** Hides the simulation's on-screen debug text while this UI is up. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|UI")
 	bool bReplaceDebugText = true;
@@ -69,6 +73,13 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Windward|UI")
 	void ToggleUI() { bShowUI = !bShowUI; }
+
+	/** Opening one of these two panels closes the other. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|UI")
+	void ToggleGoalsPanel();
+
+	UFUNCTION(BlueprintCallable, Category = "Windward|UI")
+	void ToggleTownHallPanel();
 
 	/** Text that floats up from a point in the world and fades (placement feedback: cost, kW, people). */
 	UFUNCTION(BlueprintCallable, Category = "Windward|UI")
@@ -113,6 +124,7 @@ private:
 	void DrawInspectPanel(float S);
 	void DrawOverlayPanel(float S);
 	void DrawGoalsPanel(float S);
+	void DrawTownHallPanel(float S);
 	void DrawMilestonePanel(float S);
 	void DrawConstruction(float S);
 	void DrawMetricTooltip(float S);

@@ -305,6 +305,10 @@ void AWindwardHUD::DrawHUD()
 	{
 		DrawGoalsPanel(S);
 	}
+	if (bShowTownHallPanel)
+	{
+		DrawTownHallPanel(S);
+	}
 	DrawMetricTooltip(S);
 
 	if (!EndBanner.IsEmpty())
@@ -357,7 +361,8 @@ void AWindwardHUD::DrawTopBar(float S)
 	const int32 Money = FMath::RoundToInt(Roll(TEXT("Money"), static_cast<float>(M.Money)));
 	DrawCard(X, CY, CW, CH, FString::Printf(TEXT("MONEY   %+d/mo"), M.LastMonthNet), Thousands(Money),
 		M.Money >= 0 ? ColText : ColBad, -1.0f, ColText, 0.0f, -1, S);
-	Tip(X, CW, TEXT("Money. Income: taxes from employed workers, industry, a busy market. Costs: coal fuel (rises every year) and upkeep of what you built. Blackouts cut income."));
+	AddButton(X, CY, CW, CH, [this]() { ToggleTownHallPanel(); });
+	Tip(X, CW, TEXT("Money. Income: taxes from employed workers, industry, a busy market. Costs: coal fuel (rises every year) and upkeep of what you built. Blackouts cut income. Click or press M for the Town Hall."));
 	X += CW + Gap;
 
 	const int32 People = FMath::RoundToInt(Roll(TEXT("People"), static_cast<float>(M.Population)));
@@ -368,21 +373,21 @@ void AWindwardHUD::DrawTopBar(float S)
 	const float Happy = Roll(TEXT("Happy"), M.Happiness);
 	DrawCard(X, CY, CW, CH, TEXT("SDG 11  HAPPINESS"), FString::Printf(TEXT("%.0f"), Happy), Grade(Happy, Simulation->HappinessTarget),
 		Happy / 100.0f, Grade(Happy, Simulation->HappinessTarget), Simulation->HappinessTarget / 100.0f, G11, S);
-	AddButton(X, CY, CW, CH, [this]() { bShowGoalsPanel = !bShowGoalsPanel; });
+	AddButton(X, CY, CW, CH, [this]() { ToggleGoalsPanel(); });
 	Tip(X, CW, TEXT("SDG 11 Happiness. Up: parks, a busy market, insulation, pride in clean power. Down: smoke, noise, blackouts, too few jobs, a carbon budget running out."));
 	X += CW + Gap;
 
 	const float Clean = Roll(TEXT("Clean"), M.CleanPowerPercent);
 	DrawCard(X, CY, CW, CH, TEXT("SDG 7  CLEAN POWER"), FString::Printf(TEXT("%.0f%%"), Clean), Grade(Clean, Simulation->CleanPowerTarget),
 		Clean / 100.0f, Grade(Clean, Simulation->CleanPowerTarget), Simulation->CleanPowerTarget / 100.0f, G7, S);
-	AddButton(X, CY, CW, CH, [this]() { bShowGoalsPanel = !bShowGoalsPanel; });
+	AddButton(X, CY, CW, CH, [this]() { ToggleGoalsPanel(); });
 	Tip(X, CW, TEXT("SDG 7 Clean power: share of this month's power from sun, wind and batteries. Raises happiness, cuts coal fuel costs and CO2."));
 	X += CW + Gap;
 
 	const float Jobs = Roll(TEXT("Jobs"), M.JobsPercent);
 	DrawCard(X, CY, CW, CH, TEXT("SDG 9  JOBS"), FString::Printf(TEXT("%.0f%%"), Jobs), Grade(Jobs, Simulation->JobsTarget),
 		Jobs / 100.0f, Grade(Jobs, Simulation->JobsTarget), Simulation->JobsTarget / 100.0f, G9, S);
-	AddButton(X, CY, CW, CH, [this]() { bShowGoalsPanel = !bShowGoalsPanel; });
+	AddButton(X, CY, CW, CH, [this]() { ToggleGoalsPanel(); });
 	Tip(X, CW, TEXT("SDG 9 Jobs: share of workers with a job. Industry zones grow when jobs run short. Unemployment lowers happiness and tax income."));
 	X += CW + Gap;
 
@@ -393,7 +398,7 @@ void AWindwardHUD::DrawTopBar(float S)
 	DrawCard(X, CY, CW + 30.0f * S, CH, FString::Printf(TEXT("SDG 13  CO2  %s t/yr"), *Thousands(FMath::RoundToInt(Rate))),
 		FString::Printf(TEXT("%s / %s t"), *Thousands(FMath::RoundToInt(Used)), *Thousands(FMath::RoundToInt(M.CarbonBudgetTonnes))),
 		CO2Color, UsedFrac, CO2Color, 0.0f, G13, S);
-	AddButton(X, CY, CW + 30.0f * S, CH, [this]() { bShowGoalsPanel = !bShowGoalsPanel; });
+	AddButton(X, CY, CW + 30.0f * S, CH, [this]() { ToggleGoalsPanel(); });
 	Tip(X, CW + 30.0f * S, TEXT("SDG 13 Carbon budget: CO2 released since 2025 against the town's budget. Coal hours spend it; new turbines and panels cost a little to build. Past 60% people start to worry."));
 	X += CW + 30.0f * S + Gap;
 
@@ -1003,6 +1008,113 @@ void AWindwardHUD::DrawGoalsPanel(float S)
 			TY += 36.0f * S;
 		}
 		X += CW + Gap;
+	}
+}
+
+void AWindwardHUD::ToggleGoalsPanel()
+{
+	bShowGoalsPanel = !bShowGoalsPanel;
+	bShowTownHallPanel = false;
+}
+
+void AWindwardHUD::ToggleTownHallPanel()
+{
+	bShowTownHallPanel = !bShowTownHallPanel;
+	bShowGoalsPanel = false;
+}
+
+void AWindwardHUD::DrawTownHallPanel(float S)
+{
+	const FWindwardLedger Last = Simulation->GetLastLedger();
+	const FWindwardLedger Current = Simulation->GetCurrentLedger();
+	UFont* Small = GEngine->GetSmallFont();
+
+	struct FRow { FString Label; FString Value; FLinearColor Color; };
+	struct FAction { FString Label; TFunction<void()> OnClick; };
+	/** To add a feature to this panel, add a section, or add rows and buttons to one below. */
+	struct FSection { FString Title; FString EmptyText; TArray<FRow> Rows; TArray<FAction> Actions; };
+
+	auto Coins = [](int32 Amount) { return (Amount > 0 ? TEXT("+") : TEXT("")) + Thousands(Amount); };
+	auto LedgerRow = [&Coins](const FString& Label, int32 Amount) { return FRow{ Label, Coins(Amount), Amount >= 0 ? ColGood : ColBad }; };
+	auto MonthLabel = [this](int32 Month) { return FString::Printf(TEXT("%s %d"), MonthName((Month - 1) % 12 + 1), Simulation->StartYear + (Month - 1) / 12); };
+
+	FSection Income{ TEXT("INCOME"), TEXT("No income") };
+	FSection Costs{ TEXT("COSTS"), TEXT("No costs") };
+	for (const FWindwardLedgerLine& L : Last.Lines)
+	{
+		if (!L.bOneOff)
+		{
+			(L.Amount >= 0 ? Income : Costs).Rows.Add(LedgerRow(L.Label.ToString(), L.Amount));
+		}
+	}
+	FSection Total{ TEXT("TOTAL") };
+	Total.Rows.Add(LedgerRow(TEXT("Income minus costs"), Last.Net));
+
+	FSection OneOffs{ FString::Printf(TEXT("ONE-OFF SPENDING SO FAR, %s"), *MonthLabel(Current.Month).ToUpper()), TEXT("Nothing yet") };
+	int32 OneOffSum = 0;
+	for (const FWindwardLedgerLine& L : Current.Lines)
+	{
+		if (L.bOneOff)
+		{
+			OneOffs.Rows.Add(LedgerRow(L.Label.ToString(), L.Amount));
+			OneOffSum += L.Amount;
+		}
+	}
+	if (OneOffs.Rows.Num() > 1)
+	{
+		OneOffs.Rows.Add(LedgerRow(TEXT("Together"), OneOffSum));
+	}
+
+	TArray<FSection> Sections;
+	if (Last.Month > 0)
+	{
+		Sections = { Income, Costs, Total };
+	}
+	Sections.Add(OneOffs);
+
+	const float Pad = 16.0f * S, HeadH = 24.0f * S, RowH = 20.0f * S, BtnH = 28.0f * S, SecGap = 12.0f * S;
+	const float PW = 420.0f * S;
+	float PH = 76.0f * S + Pad;
+	for (const FSection& Sec : Sections)
+	{
+		PH += HeadH + FMath::Max(1, Sec.Rows.Num()) * RowH + Sec.Actions.Num() * (BtnH + 4.0f * S) + SecGap;
+	}
+	const float PX = (Canvas->SizeX - PW) * 0.5f, PY = FMath::Max(80.0f * S, (Canvas->SizeY - PH) * 0.42f);
+	DrawPanel(PX, PY, PW, PH, FLinearColor(PanelColor.R, PanelColor.G, PanelColor.B, 0.95f));
+	DrawLabel(TEXT("TOWN HALL"), PX + Pad, PY + 14.0f * S, ColText, Small, 1.4f * S);
+	DrawLabel(TEXT("x"), PX + PW - 26.0f * S, PY + 12.0f * S, ColMuted, Small, 1.4f * S);
+	AddButton(PX + PW - 40.0f * S, PY + 6.0f * S, 34.0f * S, 34.0f * S, [this]() { bShowTownHallPanel = false; });
+	DrawLabel(Last.Month > 0 ? FString::Printf(TEXT("Last month: %s"), *MonthLabel(Last.Month)) : FString(TEXT("The first month has not finished yet.")),
+		PX + Pad, PY + 44.0f * S, ColMuted, Small, S);
+
+	const float Right = PX + PW - Pad;
+	float Y = PY + 72.0f * S;
+	for (const FSection& Sec : Sections)
+	{
+		DrawLabel(Sec.Title, PX + Pad, Y, AccentColor, Small, 0.9f * S);
+		DrawRect(ColTrack, PX + Pad, Y + 18.0f * S, PW - 2.0f * Pad, 1.0f);
+		Y += HeadH;
+		if (Sec.Rows.Num() == 0)
+		{
+			DrawLabel(Sec.EmptyText, PX + Pad, Y, ColMuted, Small, S);
+			Y += RowH;
+		}
+		for (const FRow& Row : Sec.Rows)
+		{
+			float TW = 0.0f, TH = 0.0f;
+			GetTextSize(Row.Value, TW, TH, Small, S);
+			DrawLabel(Row.Label, PX + Pad, Y, ColText, Small, S);
+			DrawLabel(Row.Value, Right - TW, Y, Row.Color, Small, S);
+			Y += RowH;
+		}
+		for (const FAction& Action : Sec.Actions)
+		{
+			DrawRect(FLinearColor(1.0f, 1.0f, 1.0f, 0.08f), PX + Pad, Y, PW - 2.0f * Pad, BtnH);
+			DrawLabel(Action.Label, PX + Pad + 10.0f * S, Y + 6.0f * S, ColText, Small, S);
+			AddButton(PX + Pad, Y, PW - 2.0f * Pad, BtnH, Action.OnClick);
+			Y += BtnH + 4.0f * S;
+		}
+		Y += SecGap;
 	}
 }
 

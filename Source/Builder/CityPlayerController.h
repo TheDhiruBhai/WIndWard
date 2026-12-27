@@ -132,7 +132,8 @@ public:
 
 	/**
 	 * Console: WindwardEconTest <Plan> [Seed]. Starts a new game, plays the plan's scripted actions to the end of
-	 * the game and writes one row a month to Saved/EconTest/<Plan>_<Seed>.csv. Plans are in GetEconPlans().
+	 * the game and writes one row a month to Saved/EconTest/<Plan>_<Seed>.csv,
+	 * and one row per money line to <Plan>_<Seed>_ledger.csv. Plans are in GetEconPlans().
 	 */
 	UFUNCTION(Exec)
 	void WindwardEconTest(const FString& Plan, int32 Seed = 0);
@@ -173,6 +174,10 @@ public:
 	/** G: shows or hides the UN goals panel. */
 	UFUNCTION(Exec, BlueprintCallable, Category = "Windward")
 	void ToggleGoalsPanel();
+
+	/** M: shows or hides the Town Hall panel (last month's money and this month's spending). */
+	UFUNCTION(Exec, BlueprintCallable, Category = "Windward")
+	void ToggleTownHallPanel();
 
 	/** H: hides or shows the game UI (for clean recordings). */
 	UFUNCTION(BlueprintCallable, Category = "Windward")
