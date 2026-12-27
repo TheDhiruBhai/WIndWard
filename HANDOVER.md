@@ -99,7 +99,7 @@ Older test evidence: commit 0a2dbf1 (2026-12-12) records a headless run with mat
 | U4 | Scorecard, monthly report, debrief | Partial | HUD:70 `HandleMonthPassed`, HUD:92 `HandleGameEnded` | One-line monthly message and end banner; no scorecard or debrief | Not tested |
 | U5 | Tutorial and Field Notes | Partial | Sim:824, Sim:963 | Two Field Notes only; no tutorial | Not tested |
 | U6 | Save and load | Missing | None | All of it | - |
-| U7 | Final meshes, day/night, smoke, night lights | Partial | Sim:3001 `UpdateDayNightAndFog`, Sim:2649 `UpdateSmoke`, WindwardPlaceholderArt.cpp | No night lights; no final meshes: Mesh is empty on all 14 building Data Assets, so every building uses a placeholder model | Mesh fields read in editor 2026-12-25. Sun: play test by the user, 2026-12-27: step 3 passed, before the 15-second day. Holding the midday look at 4x and 8x (`HoldSunAtSpeed`, `HeldSunHour`) compiled but not checked on screen |
+| U7 | Final meshes, day/night, smoke, night lights | Partial | Sim:3001 `UpdateDayNightAndFog`, Sim:2649 `UpdateSmoke`, WindwardPlaceholderArt.cpp | No night lights; no final meshes: Mesh is empty on all 14 building Data Assets, so every building uses a placeholder model | Mesh fields read in editor 2026-12-25. Sun: play test by the user, 2026-12-27: step 3 passed, before the 15-second day. Holding the midday look at 4x and 8x (`HoldSunAtSpeed`, `HeldSunHour`): seen steady in play by the user, 2026-12-27 |
 
 ### Not on the list
 | ID | Feature | Status | Files and main function | What is missing | Tested how |
@@ -157,12 +157,12 @@ Read through Unreal MCP on 2026-12-25 at b1968cc, level `Ma`; actor and grid row
 
 ## 5. Next up
 
-- Press Play and check on screen: the sun holds steady at 4x and 8x (U7).
 - Press Play and check on screen: milestone panel without coins, debt and climate messages, no Reopen button after the emergency (T4, E2).
 - Decide what happens to the "Close the coal plant" milestone after an emergency (X6).
 - Election, to finish T4.
 
 ## 6. Change log
+- 2026-12-27: Recorded the play check of the sun: steady at 4x and 8x (U7). U7 stays Partial (no night lights or final meshes). No game code changed.
 - 2026-12-27: Bankruptcy after 6 months in a row past the debt limit and climate emergency when the carbon budget runs out; low-happiness loss removed (T4). Milestones pay no coins (E2). Clean-power milestones use the last 3 full months, Goal 7 stars the last 12 or as many as exist (X6). Town messages and game over are now written to the log. Built and rules tested headless; HUD not checked on screen.
 - 2026-12-27: Added the `WindwardEconTest <Plan> [Seed]` command, which writes one CSV row a month (X13). Wind has its own random stream from `RandomSeed`, so building choices no longer change the weather; the same seed gives different wind than before this change. One wind level a month is now a design note. Payback in months confirmed in play (X10 Done). Built and tested headless.
 - 2026-12-27: One simulated day now stands for one month, over 48 months (T1, T2, T3). Energy and coal CO2 are scaled once, in `StepHour`; the CO2 rate shows last month's figure; blackout share uses the hours simulated that month. Fixed the fuel price rising a month early (E1). Carbon payback is in months and capped at the town's demand (X10). `ConstructionHoursPerCell` replaced by `BuildMonths` on the building Data Assets (W2). Sun holds its midday look at 4x and 8x (U7). Built and rules tested headless; sun and payback text not checked on screen.
