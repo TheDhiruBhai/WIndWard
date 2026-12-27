@@ -12,6 +12,8 @@
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 #include "UObject/ConstructorHelpers.h"
 #include "Engine/Engine.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -1118,6 +1120,155 @@ void ACityPlayerController::WindwardTestTown()
 	}
 	UE_LOG(LogTemp, Display, TEXT("WindwardTestTown: %d road cells, %d homes cells, %d industry cells zoned, wind turbine %s"),
 		Roads, Homes, Industry, WindId != INDEX_NONE ? TEXT("placed") : TEXT("not placed"));
+}
+
+namespace
+{
+	enum class EEconAction : uint8
+	{
+		/** Buy Building and put it on the first free spot whose noise reaches no home. */
+		PlaceAwayFromHomes
+	};
+
+	/** One scripted action, done at the start of Month (1 = the first month). */
+	struct FEconStep
+	{
+		int32 Month;
+		EEconAction Action;
+		/** Data Asset name from the build menu. */
+		const TCHAR* Building;
+	};
+
+	struct FEconPlan
+	{
+		const TCHAR* Name;
+		TArray<FEconStep> Steps;
+	};
+
+	/** The plans WindwardEconTest can run. Add a plan or a step here. */
+	const TArray<FEconPlan>& GetEconPlans()
+	{
+		static const TArray<FEconPlan> Plans = {
+			{ TEXT("Nothing"), {} },
+			{ TEXT("WindTest"), {
+				{ 1, EEconAction::PlaceAwayFromHomes, TEXT("DA_CommunityWind") },
+			} },
+		};
+		return Plans;
+	}
+
+	/** True if a home would stand within Radius cells of this footprint. */
+	bool IsHomeWithin(const AWindwardSimulation& Sim, const FIntPoint& Origin, const FIntPoint& Size, int32 Radius)
+	{
+		for (const FWindwardBuilding& B : Sim.GetAllBuildings())
+		{
+			if (!B.Data || B.Data->Role != EWindwardRole::Home)
+			{
+				continue;
+			}
+			const int32 GapX = FMath::Max(B.Origin.X - (Origin.X + Size.X - 1), Origin.X - (B.Origin.X + B.Size.X - 1));
+			const int32 GapY = FMath::Max(B.Origin.Y - (Origin.Y + Size.Y - 1), Origin.Y - (B.Origin.Y + B.Size.Y - 1));
+			if (FMath::Max(GapX, GapY) <= Radius)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool RunEconStep(AWindwardSimulation& Sim, const FEconStep& Step, const TArray<TObjectPtr<UWindwardBuildingData>>& BuildMenu, const FIntPoint& GridSize)
+	{
+		const TObjectPtr<UWindwardBuildingData>* Found = BuildMenu.FindByPredicate(
+			[&Step](const TObjectPtr<UWindwardBuildingData>& D) { return D && D->GetName() == Step.Building; });
+		if (!Found)
+		{
+			UE_LOG(LogTemp, Error, TEXT("WindwardEconTest: %s is not in the build menu."), Step.Building);
+			return false;
+		}
+		UWindwardBuildingData* Data = *Found;
+		FText Reason;
+		switch (Step.Action)
+		{
+		case EEconAction::PlaceAwayFromHomes:
+			for (int32 Y = 0; Y < GridSize.Y; ++Y)
+			{
+				for (int32 X = 0; X < GridSize.X; ++X)
+				{
+					const FIntPoint Cell(X, Y);
+					if (Sim.CanPlaceBuilding(Data, Cell, false, Reason)
+						&& !IsHomeWithin(Sim, Cell, Data->Footprint, Data->NoiseRadius)
+						&& Sim.PlaceBuilding(Data, Cell, false, true) != INDEX_NONE)
+					{
+						UE_LOG(LogTemp, Display, TEXT("WindwardEconTest: month %d, placed %s at (%d,%d)"), Step.Month, Step.Building, X, Y);
+						return true;
+					}
+				}
+			}
+			break;
+		}
+		UE_LOG(LogTemp, Error, TEXT("WindwardEconTest: month %d, could not place %s (no free spot, or not enough money)."), Step.Month, Step.Building);
+		return false;
+	}
+
+	const TCHAR* EconWindName(EWindwardWind Wind)
+	{
+		return Wind == EWindwardWind::Calm ? TEXT("Calm") : Wind == EWindwardWind::Medium ? TEXT("Medium") : TEXT("Strong");
+	}
+}
+
+void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed)
+{
+	const FEconPlan* Found = GetEconPlans().FindByPredicate([&Plan](const FEconPlan& P) { return Plan.Equals(P.Name, ESearchCase::IgnoreCase); });
+	if (!Found || !Simulation || !GridManager)
+	{
+		FString Names;
+		for (const FEconPlan& P : GetEconPlans())
+		{
+			Names += FString::Printf(TEXT(" %s"), P.Name);
+		}
+		UE_LOG(LogTemp, Error, TEXT("WindwardEconTest: cannot run plan '%s'. Plans:%s. Needs a level with a simulation and a grid."), *Plan, *Names);
+		return;
+	}
+
+	if (Seed > 0)
+	{
+		Simulation->RandomSeed = Seed;
+	}
+	ResetDemoTown();
+
+	const FIntPoint GridSize(GridManager->GridSizeX, GridManager->GridSizeY);
+	FString Csv = TEXT("Month,Wind,Money,Net,CleanPercent,CO2Total,DemandMWh,CoalMWh,CleanMWh,Happiness,Workers,Employed,People,BlackoutHours\n");
+	int32 Rows = 0;
+	int32 FailedSteps = 0;
+	while (true)
+	{
+		for (const FEconStep& Step : Found->Steps)
+		{
+			if (Step.Month == Rows + 1 && !RunEconStep(*Simulation, Step, BuildMenu, GridSize))
+			{
+				++FailedSteps;
+			}
+		}
+		if (!Simulation->AdvanceToMonthEnd())
+		{
+			break;
+		}
+		const FWindwardMonthReport R = Simulation->GetLastMonthReport();
+		Csv += FString::Printf(TEXT("%d,%s,%d,%d,%.1f,%.2f,%.2f,%.2f,%.2f,%.1f,%d,%d,%d,%d\n"), R.Month, EconWindName(R.Wind), R.Money, R.Net,
+			R.CleanPercent, R.CO2TotalTonnes, R.DemandMWh, R.CoalMWh, R.CleanMWh, R.Happiness, R.Workers, R.Employed, R.People, R.BlackoutHours);
+		++Rows;
+	}
+
+	const FString File = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("EconTest")
+		/ FString::Printf(TEXT("%s_%d.csv"), Found->Name, Simulation->RandomSeed));
+	if (!FFileHelper::SaveStringToFile(Csv, *File, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+	{
+		UE_LOG(LogTemp, Error, TEXT("WindwardEconTest: could not write %s (is it open in another program?)"), *File);
+		return;
+	}
+	const FWindwardMonthReport Last = Simulation->GetLastMonthReport();
+	UE_LOG(LogTemp, Display, TEXT("WindwardEconTest: %s seed %d | %d months | money %d | CO2 %.0f t | %d failed actions | %s"),
+		Found->Name, Simulation->RandomSeed, Rows, Last.Money, Last.CO2TotalTonnes, FailedSteps, *File);
 }
 
 void ACityPlayerController::WindwardTerrainSample(int32 OriginX, int32 OriginY)

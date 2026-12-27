@@ -130,6 +130,13 @@ public:
 	UFUNCTION(Exec)
 	void WindwardTestTown();
 
+	/**
+	 * Console: WindwardEconTest <Plan> [Seed]. Starts a new game, plays the plan's scripted actions to the end of
+	 * the game and writes one row a month to Saved/EconTest/<Plan>_<Seed>.csv. Plans are in GetEconPlans().
+	 */
+	UFUNCTION(Exec)
+	void WindwardEconTest(const FString& Plan, int32 Seed = 0);
+
 	/** Console test: prints a patch of noise-generated terrain to the log (~ water, ^ hills, . land). */
 	UFUNCTION(Exec)
 	void WindwardTerrainSample(int32 OriginX = -40, int32 OriginY = -20);

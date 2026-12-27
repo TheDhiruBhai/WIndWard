@@ -210,6 +210,34 @@ struct FWindwardMetrics
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Power") float BatteryFill = -1.0f;
 };
 
+/** Figures for one finished month, taken when its money was counted (before families move in or out). */
+USTRUCT(BlueprintType)
+struct FWindwardMonthReport
+{
+	GENERATED_BODY()
+
+	/** 1 = the first month of the game. 0 = no month has finished yet. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 Month = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") EWindwardWind Wind = EWindwardWind::Medium;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 Money = 0;
+	/** Income minus costs. Money also changes by what the player spends and by milestone rewards. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 Net = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") float CleanPercent = 0.0f;
+	/** All CO2 since the start of the game (coal + embodied). */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") float CO2TotalTonnes = 0.0f;
+	/** Power the town wanted, including any it did not get in a blackout. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") float DemandMWh = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") float CoalMWh = 0.0f;
+	/** Clean power used (sun, wind and batteries), not counting wasted power. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") float CleanMWh = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") float Happiness = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 Workers = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 Employed = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 People = 0;
+	/** Simulated hours with a blackout somewhere in town (a month has 24, the first one 16). */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 BlackoutHours = 0;
+};
+
 /** A building the level designer places in the starting town. */
 USTRUCT(BlueprintType)
 struct FWindwardStartingBuilding
@@ -652,6 +680,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Debug")
 	bool bDrawDebugLayers = true;
 
+	/** Same seed = same weather, whatever the player builds. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Debug")
 	int32 RandomSeed = 424242;
 
@@ -697,6 +726,14 @@ public:
 	/** Runs the simulation forward instantly (testing and balancing). */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Time")
 	void AdvanceHours(int32 Hours);
+
+	/** Runs the simulation to the end of the current month. False if the game was already over. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Time")
+	bool AdvanceToMonthEnd();
+
+	/** Figures for the last finished month. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Time")
+	FWindwardMonthReport GetLastMonthReport() const { return LastMonthReport; }
 
 	// ================= Building =================
 	/** Returns true if it fits. OutReason is the one-line message for the placement preview. */
@@ -873,7 +910,10 @@ private:
 	float TownDemandKW() const;
 	static float RingDistance(const FWindwardBuilding& B, const FIntPoint& C);
 	template <typename Fn> void ForEachInRing(const FWindwardBuilding& B, int32 Radius, Fn&& Callback) const;
+	/** Random numbers for everything except the weather. */
 	float NextRandom();
+	/** Random numbers for wind only, so what the player builds cannot change the weather. */
+	float NextWeatherRandom();
 	bool TrySpend(int32 Amount);
 	float OutputNow(const FWindwardBuilding& B, float SunFactor, float WindF) const;
 	void SpawnRoadVisual(const FIntPoint& Cell);
@@ -982,10 +1022,13 @@ private:
 	bool bGameOver = false;
 	int32 MonthsInDebt = 0;
 	uint32 Seed = 1;
+	uint32 WeatherSeed = 1;
+	FWindwardMonthReport LastMonthReport;
 	TArray<bool> BlackoutMonths;
 	TSet<FName> SaidFlags;
 
 	// Month-to-date accumulators (kWh, tonnes), already scaled to a calendar month by MonthScale()
+	float MonthDemandKWh = 0.0f;
 	float MonthUsedKWh = 0.0f;
 	float MonthCleanKWh = 0.0f;
 	float MonthCoalKWh = 0.0f;

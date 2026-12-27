@@ -123,6 +123,28 @@ void AWindwardSimulation::BeginPlay()
 	StartNewGame();
 }
 
+namespace
+{
+	/** Moves a random stream on one step and returns 0-1. */
+	float StepRandomStream(uint32& State)
+	{
+		State = static_cast<uint32>((static_cast<uint64>(State) * 16807ull) % 2147483647ull);
+		return static_cast<float>(State - 1) / 2147483646.0f;
+	}
+
+	/** Scrambles the game seed, so the weather does not copy the main stream and seeds 1, 2, 3 do not start alike. */
+	uint32 MakeWeatherSeed(uint32 GameSeed)
+	{
+		uint32 H = GameSeed;
+		H ^= H >> 16;
+		H *= 0x85ebca6bu;
+		H ^= H >> 13;
+		H *= 0xc2b2ae35u;
+		H ^= H >> 16;
+		return H % 2147483646u + 1u;
+	}
+}
+
 /** The one place a game starts from: used by BeginPlay and the reset. Every piece of simulation state is set here. */
 void AWindwardSimulation::StartNewGame()
 {
@@ -160,6 +182,7 @@ void AWindwardSimulation::StartNewGame()
 
 	// ----- Progress, random numbers and clock -----
 	Seed = static_cast<uint32>(FMath::Max(1, RandomSeed));
+	WeatherSeed = MakeWeatherSeed(Seed);
 	MilestoneIndex = 0;
 	SaidFlags.Reset();
 	bGameOver = false;
@@ -174,6 +197,8 @@ void AWindwardSimulation::StartNewGame()
 	Metrics.Money = StartingMoney;
 	MonthsInDebt = 0;
 	BlackoutMonths.Reset();
+	LastMonthReport = FWindwardMonthReport();
+	MonthDemandKWh = 0.0f;
 	MonthUsedKWh = 0.0f;
 	MonthCleanKWh = 0.0f;
 	MonthCoalKWh = 0.0f;
@@ -363,6 +388,17 @@ void AWindwardSimulation::AdvanceHours(int32 Hours)
 		StepHour();
 	}
 	ExactHourOfDay = FMath::Fmod(static_cast<float>(TotalHours % 24) + FMath::Clamp(HourAccumulator, 0.0f, 1.0f), 24.0f);
+}
+
+bool AWindwardSimulation::AdvanceToMonthEnd()
+{
+	const int64 MonthIndex = TotalHours / HoursPerMonth();
+	while (!bGameOver && TotalHours / HoursPerMonth() == MonthIndex)
+	{
+		StepHour();
+	}
+	ExactHourOfDay = FMath::Fmod(static_cast<float>(TotalHours % 24) + FMath::Clamp(HourAccumulator, 0.0f, 1.0f), 24.0f);
+	return TotalHours / HoursPerMonth() != MonthIndex;
 }
 
 // ============================================================ Building
@@ -739,11 +775,11 @@ void AWindwardSimulation::StepHour()
 	const int32 Hour = static_cast<int32>(TotalHours % 24);
 	if (Hour == 0)
 	{
-		const float R = NextRandom();
+		const float R = NextWeatherRandom();
 		TodayWind = R < CalmDayChance ? EWindwardWind::Calm : R < 1.0f - StrongDayChance ? EWindwardWind::Medium : EWindwardWind::Strong;
 
 		// Today's direction wobbles around the prevailing wind; the month's average sets the smoke plume.
-		TodayWindTowardDegrees = PrevailingWindTowardDegrees + (NextRandom() * 2.0f - 1.0f) * DailyWindWobbleDegrees;
+		TodayWindTowardDegrees = PrevailingWindTowardDegrees + (NextWeatherRandom() * 2.0f - 1.0f) * DailyWindWobbleDegrees;
 		const float Rad = FMath::DegreesToRadians(TodayWindTowardDegrees);
 		MonthWindSum += FVector2D(FMath::Cos(Rad), FMath::Sin(Rad));
 		MonthWindFactorSum += WindFactor();
@@ -886,6 +922,7 @@ void AWindwardSimulation::StepHour()
 		}
 
 		const float Served = FMath::Max(0.0f, Net.Demand - DarkKW);
+		MonthDemandKWh += Net.Demand * Scale;
 		MonthUsedKWh += Served * Scale;
 		MonthCleanKWh += FMath::Min(Served, CleanUsed + FromBatt) * Scale;
 		MonthCoalKWh += FromCoal * Scale;
@@ -968,6 +1005,22 @@ void AWindwardSimulation::StepMonth()
 	// ----- Carbon budget -----
 	CO2Committed += MonthCoalCO2;
 
+	// ----- Month report -----
+	LastMonthReport.Month = static_cast<int32>(EndedMonthHour / HoursPerMonth()) + 1;
+	LastMonthReport.Wind = TodayWind;
+	LastMonthReport.Money = Metrics.Money;
+	LastMonthReport.Net = Metrics.LastMonthNet;
+	LastMonthReport.CleanPercent = LastMonthCleanPercent;
+	LastMonthReport.CO2TotalTonnes = CO2Committed;
+	LastMonthReport.DemandMWh = MonthDemandKWh / 1000.0f;
+	LastMonthReport.CoalMWh = MonthCoalKWh / 1000.0f;
+	LastMonthReport.CleanMWh = MonthCleanKWh / 1000.0f;
+	LastMonthReport.Happiness = Metrics.Happiness;
+	LastMonthReport.Workers = Metrics.Workers;
+	LastMonthReport.Employed = Metrics.Employed;
+	LastMonthReport.People = Metrics.Population;
+	LastMonthReport.BlackoutHours = MonthBlackoutHours;
+
 	// ----- Market -----
 	const EWindwardMarketState NewMarket = Metrics.Happiness < MarketPartlyOpenAt ? EWindwardMarketState::Empty
 		: Metrics.Happiness < MarketBusyAt ? EWindwardMarketState::PartlyOpen : EWindwardMarketState::Busy;
@@ -1017,7 +1070,7 @@ void AWindwardSimulation::StepMonth()
 	GrowZones();
 
 	// ----- Reset the month -----
-	MonthUsedKWh = MonthCleanKWh = MonthCoalKWh = MonthCoalCO2 = 0.0f;
+	MonthDemandKWh = MonthUsedKWh = MonthCleanKWh = MonthCoalKWh = MonthCoalCO2 = 0.0f;
 	MonthBlackoutHours = 0;
 	for (FWindwardBuilding& B : Buildings)
 	{
@@ -1844,8 +1897,12 @@ float AWindwardSimulation::RingDistance(const FWindwardBuilding& B, const FIntPo
 
 float AWindwardSimulation::NextRandom()
 {
-	Seed = static_cast<uint32>((static_cast<uint64>(Seed) * 16807ull) % 2147483647ull);
-	return static_cast<float>(Seed - 1) / 2147483646.0f;
+	return StepRandomStream(Seed);
+}
+
+float AWindwardSimulation::NextWeatherRandom()
+{
+	return StepRandomStream(WeatherSeed);
 }
 
 bool AWindwardSimulation::TrySpend(int32 Amount)
