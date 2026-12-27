@@ -68,12 +68,12 @@ BUILDINGS = [
     ("DA_SmallWind", "Small wind turbine", "Output follows the wind: calm 10%, medium 30%, strong 60%.", R.WIND, (1, 1), 80,
      {"MaxOutputKW": 10.0, "EmbodiedCO2Tonnes": 2.0, "PlaceholderHeight": 1.5}),
     ("DA_CommunityWind", "Community wind turbine", "Big clean output, but noisy for close neighbours.", R.WIND, (2, 2), 900,
-     {"MaxOutputKW": 500.0, "NoisePenalty": 10, "NoiseRadius": 3, "EmbodiedCO2Tonnes": 120.0, "PlaceholderHeight": 3.0}),
+     {"MaxOutputKW": 500.0, "NoisePenalty": 10, "NoiseRadius": 3, "EmbodiedCO2Tonnes": 120.0, "BuildMonths": 4, "PlaceholderHeight": 3.0}),
     ("DA_CommunitySolar", "Community solar", "Works in daylight only.", R.SOLAR, (3, 3), 600,
-     {"MaxOutputKW": 250.0, "EmbodiedCO2Tonnes": 60.0, "PlaceholderHeight": 0.15}),
+     {"MaxOutputKW": 250.0, "EmbodiedCO2Tonnes": 60.0, "BuildMonths": 2, "PlaceholderHeight": 0.15}),
     ("DA_Battery", "Community battery", "Charges from spare sun and wind, then powers the town when they fall short.", R.BATTERY, (3, 2), 700,
      {"BatteryCapacityKWh": 2000.0, "BatteryRateKW": 500.0, "BatteryEfficiency": 0.9, "EmbodiedCO2Tonnes": 40.0,
-      "PlaceholderHeight": 0.5}),
+      "BuildMonths": 2, "PlaceholderHeight": 0.5}),
 ]
 
 BUILD_MENU = ["DA_Park", "DA_CommunitySolar", "DA_CommunityWind", "DA_SmallWind", "DA_Battery"]

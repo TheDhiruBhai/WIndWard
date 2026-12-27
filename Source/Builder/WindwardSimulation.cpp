@@ -218,11 +218,10 @@ void AWindwardSimulation::StartNewGame()
 	RecalculateEnvironment();
 
 	// Carbon budget: the starting town's yearly CO2 if coal covers all demand.
-	float StartDemandKW = 0.0f;
+	const float StartDemandKW = TownDemandKW();
 	bool bHasCoal = false;
 	for (const FWindwardBuilding& B : Buildings)
 	{
-		StartDemandKW += PowerUse(B);
 		if (B.Data->Role == EWindwardRole::CoalPlant)
 		{
 			bHasCoal = true;
@@ -437,9 +436,9 @@ int32 AWindwardSimulation::PlaceBuilding(UWindwardBuildingData* Data, FIntPoint 
 	B.Origin = Origin;
 	B.Size = bRotated ? FIntPoint(Data->Footprint.Y, Data->Footprint.X) : Data->Footprint;
 	B.FacingYaw = ChooseFacingYaw(Origin, B.Size, bRotated);
-	if (bStartingTownPlaced && ConstructionHoursPerCell > 0.0f)
+	if (bStartingTownPlaced && Data->BuildMonths > 0)
 	{
-		B.BuildHours = FMath::Max(12.0f, ConstructionHoursPerCell * B.Size.X * B.Size.Y);
+		B.BuildHours = static_cast<float>(Data->BuildMonths * HoursPerMonth());
 		B.BuildProgress = 0.0f;
 	}
 	B.bLivedIn = Data->Role != EWindwardRole::Home || bLivedIn;
@@ -753,6 +752,8 @@ void AWindwardSimulation::StepHour()
 
 	const float Sun = IsDaylight(Hour) ? SolarDaylightFactor : 0.0f;
 	const float WindF = WindFactor();
+	// The only place energy and CO2 are scaled up to a calendar month. Live kW and battery charge stay unscaled.
+	const float Scale = MonthScale();
 
 	struct FNet
 	{
@@ -844,7 +845,7 @@ void AWindwardSimulation::StepHour()
 			const FWindwardBuilding& Coal = Buildings[Net.Coal];
 			FromCoal = FMath::Min(Remaining, Coal.Data->MaxOutputKW);
 			Remaining -= FromCoal;
-			MonthCoalCO2 += FromCoal / 1000.0f * Coal.Data->CO2PerMWh;
+			MonthCoalCO2 += FromCoal * Scale / 1000.0f * Coal.Data->CO2PerMWh;
 		}
 
 		// Blackout: darken consumers furthest from power until demand fits supply.
@@ -880,14 +881,14 @@ void AWindwardSimulation::StepHour()
 			{
 				FWindwardBuilding& Src = Buildings[SI];
 				const float Share = OutputNow(Src, Sun, WindF) / Net.Clean;
-				Src.CO2SavedTonnes += CleanUsed * Share / 1000.0f * CoalReferenceCO2PerMWh;
+				Src.CO2SavedTonnes += CleanUsed * Share * Scale / 1000.0f * CoalReferenceCO2PerMWh;
 			}
 		}
 
 		const float Served = FMath::Max(0.0f, Net.Demand - DarkKW);
-		MonthUsedKWh += Served;
-		MonthCleanKWh += FMath::Min(Served, CleanUsed + FromBatt);
-		MonthCoalKWh += FromCoal;
+		MonthUsedKWh += Served * Scale;
+		MonthCleanKWh += FMath::Min(Served, CleanUsed + FromBatt) * Scale;
+		MonthCoalKWh += FromCoal * Scale;
 
 		TotDemand += Net.Demand;
 		TotClean += CleanUsed;
@@ -937,7 +938,10 @@ void AWindwardSimulation::StepMonth()
 	RecalculateEnvironment();
 
 	// ----- Money -----
-	const int32 YearsIn = static_cast<int32>(TotalHours / HoursPerMonth()) / 12;
+	// The clock is already in the new month, so step back one hour: December still pays this year's price.
+	const int64 EndedMonthHour = TotalHours - 1;
+	const int32 HoursInEndedMonth = HoursSimulatedInMonthOf(EndedMonthHour);
+	const int32 YearsIn = static_cast<int32>(EndedMonthHour / HoursPerMonth()) / 12;
 	const float FuelPrice = CoalFuelCostPerMWh * FMath::Pow(1.0f + FuelPriceRisePerYear, static_cast<float>(YearsIn));
 	float Income = static_cast<float>(TaxPerEmployedWorker * Metrics.Employed);
 	float Costs = MonthCoalKWh / 1000.0f * FuelPrice;
@@ -945,7 +949,7 @@ void AWindwardSimulation::StepMonth()
 	{
 		if (B.Data->MonthlyIncome > 0 && B.IsBuilt())
 		{
-			const float Lost = FMath::Min(1.0f, static_cast<float>(B.BlackoutHoursThisMonth) / HoursPerMonth());
+			const float Lost = FMath::Min(1.0f, static_cast<float>(B.BlackoutHoursThisMonth) / HoursInEndedMonth);
 			Income += B.Data->MonthlyIncome * (1.0f - Lost);
 		}
 		if (B.bPlayerBuilt && B.IsBuilt() && B.Data->Cost > 0)
@@ -1390,8 +1394,7 @@ void AWindwardSimulation::RefreshMetrics()
 
 	Metrics.CleanPowerPercent = MonthUsedKWh > 0.0f ? MonthCleanKWh / MonthUsedKWh * 100.0f : LastMonthCleanPercent;
 	Metrics.CO2UsedTonnes = CO2Committed + MonthCoalCO2;
-	const int32 HoursIntoMonth = static_cast<int32>(TotalHours % HoursPerMonth());
-	Metrics.CO2RateTonnesPerYear = HoursIntoMonth > 24 ? MonthCoalCO2 * HoursPerMonth() / HoursIntoMonth * 12.0f : LastMonthCO2Rate;
+	Metrics.CO2RateTonnesPerYear = LastMonthCO2Rate;
 
 	int32 BlackoutCount = 0;
 	for (bool bB : BlackoutMonths)
@@ -1563,7 +1566,7 @@ float AWindwardSimulation::GetOutputNowKW(int32 BuildingId) const
 	return OutputNow(*B, IsDaylight(Metrics.Hour) ? SolarDaylightFactor : 0.0f, WindFactor());
 }
 
-float AWindwardSimulation::GetCarbonPaybackDays(int32 BuildingId) const
+float AWindwardSimulation::GetCarbonPaybackMonths(int32 BuildingId) const
 {
 	const FWindwardBuilding* B = FindBuilding(BuildingId);
 	if (!B || B->Data->EmbodiedCO2Tonnes <= 0.0f)
@@ -1585,8 +1588,10 @@ float AWindwardSimulation::GetCarbonPaybackDays(int32 BuildingId) const
 		const float MediumChance = FMath::Max(0.0f, 1.0f - CalmDayChance - StrongDayChance);
 		AvgKW = B->Data->MaxOutputKW * (CalmDayChance * WindFactors.X + MediumChance * WindFactors.Y + StrongDayChance * WindFactors.Z);
 	}
-	const float TonnesPerDay = AvgKW * 24.0f / 1000.0f * CoalReferenceCO2PerMWh;
-	return TonnesPerDay > 0.0f ? Left / TonnesPerDay : -1.0f;
+	// Only power the town uses replaces coal.
+	AvgKW = FMath::Min(AvgKW, TownDemandKW());
+	const float TonnesPerMonth = AvgKW * HoursPerCalendarMonth / 1000.0f * CoalReferenceCO2PerMWh;
+	return TonnesPerMonth > 0.0f ? Left / TonnesPerMonth : -1.0f;
 }
 
 // ============================================================ Helpers
@@ -1715,6 +1720,28 @@ float AWindwardSimulation::PowerUse(const FWindwardBuilding& B) const
 		return B.bLivedIn ? B.Data->PowerUseKW * (B.bInsulated ? InsulatedPowerMultiplier : 1.0f) : 0.0f;
 	}
 	return B.Data->PowerUseKW;
+}
+
+float AWindwardSimulation::TownDemandKW() const
+{
+	float Total = 0.0f;
+	for (const FWindwardBuilding& B : Buildings)
+	{
+		Total += PowerUse(B);
+	}
+	return Total;
+}
+
+int32 AWindwardSimulation::HoursSimulatedInMonthOf(int64 HourIndex) const
+{
+	const int32 PerMonth = HoursPerMonth();
+	const bool bFirstMonth = HourIndex / PerMonth == StartHour / PerMonth;
+	return bFirstMonth ? PerMonth - StartHour % PerMonth : PerMonth;
+}
+
+float AWindwardSimulation::MonthScale() const
+{
+	return HoursPerCalendarMonth / HoursSimulatedInMonthOf(TotalHours);
 }
 
 float AWindwardSimulation::OutputNow(const FWindwardBuilding& B, float SunFactor, float WindF) const
@@ -2945,7 +2972,8 @@ void AWindwardSimulation::UpdateDayNightAndFog(float DeltaTime)
 		FLinearColor TargetColor(0.32f, 0.48f, 0.95f);
 		float TargetIntensity = 1.1f;
 
-		const float H = ExactHourOfDay;
+		// Fast-forward: a day passes in a few seconds or less, so hold the midday look instead of flashing.
+		const float H = Speed >= HoldSunAtSpeed ? HeldSunHour : ExactHourOfDay;
 		if (H >= 6.0f && H < 10.0f)
 		{
 			const float Alpha = (H - 6.0f) / 4.0f;
@@ -3259,7 +3287,9 @@ void AWindwardSimulation::UpdateConstruction()
 		{
 			continue;
 		}
-		B.BuildProgress = FMath::Min(1.0f, B.BuildProgress + 1.0f / FMath::Max(1.0f, B.BuildHours));
+		// Count whole hours, so rounding errors cannot add an extra hour to a long build.
+		const float HoursDone = FMath::RoundToFloat(B.BuildProgress * B.BuildHours) + 1.0f;
+		B.BuildProgress = FMath::Min(1.0f, HoursDone / FMath::Max(1.0f, B.BuildHours));
 		if (AActor* Visual = B.Visual.Get())
 		{
 			Visual->SetActorScale3D(FVector(1.0f, 1.0f, FMath::Max(0.05f, B.BuildProgress * 0.85f)));

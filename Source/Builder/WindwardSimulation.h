@@ -130,7 +130,7 @@ struct FWindwardBuilding
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
 	float BuildProgress = 1.0f;
 
-	/** In-game hours this building takes to build. */
+	/** In-game hours this building takes to build (the Data Asset's BuildMonths). */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
 	float BuildHours = 0.0f;
 
@@ -347,21 +347,33 @@ public:
 	TObjectPtr<UWindwardBuildingData> GrowFactory;
 
 	// ================= Tuning =================
-	/** Real seconds per in-game hour at 1x (Turtle) speed (120s = 30s real per 15m in-game). */
+	/** Real seconds per in-game hour at 1x (Turtle) speed (0.625 = a 15-second day). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Time", meta = (ClampMin = "0.01"))
-	float SecondsPerGameHour = 120.0f;
+	float SecondsPerGameHour = 0.625f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Time", meta = (ClampMin = "1"))
-	int32 DaysPerMonth = 30;
+	int32 DaysPerMonth = 1;
+
+	/** Hours in the calendar month that the simulated days stand for. Energy and coal CO2 are scaled up to this. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Time", meta = (ClampMin = "1"))
+	float HoursPerCalendarMonth = 720.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Time")
 	int32 StartYear = 2025;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Time")
-	int32 EndYear = 2030;
+	int32 EndYear = 2028;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Time")
 	int32 StartHour = 8;
+
+	/** At this speed or faster the sun holds its midday look, so day and night do not flash. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Time", meta = (ClampMin = "0"))
+	float HoldSunAtSpeed = 4.0f;
+
+	/** Hour of the day the sun is held at while fast-forwarding. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Time", meta = (ClampMin = "0", ClampMax = "24"))
+	float HeldSunHour = 12.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Energy")
 	int32 SunriseHour = 6;
@@ -546,10 +558,6 @@ public:
 	TObjectPtr<UMaterialInterface> RoadGridMaterial;
 
 	// ================= Construction, links between goals, milestones =================
-
-	/** Construction time: this many in-game hours per footprint cell (min 12). 0 = build instantly. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Construction", meta = (ClampMin = "0"))
-	float ConstructionHoursPerCell = 10.0f;
 
 	/** SDG 9 -> 11: happiness lost per % of jobs missing below the jobs target. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Happiness", meta = (ClampMin = "0"))
@@ -787,9 +795,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Windward|Query")
 	float GetOutputNowKW(int32 BuildingId) const;
 
-	/** Days until a clean building has paid back its embodied CO2 (0 = paid back, -1 = never at current output). */
+	/** Months until a clean building has paid back its embodied CO2, using no more power than the town needs (0 = paid back, -1 = never at current output). */
 	UFUNCTION(BlueprintPure, Category = "Windward|Query")
-	float GetCarbonPaybackDays(int32 BuildingId) const;
+	float GetCarbonPaybackMonths(int32 BuildingId) const;
 
 	/**
 	 * This month's smoke plume shape, for the placement preview: drift direction (degrees toward),
@@ -857,6 +865,12 @@ private:
 	bool IsDaylight(int32 Hour) const { return Hour >= SunriseHour && Hour < SunsetHour; }
 	float WindFactor() const;
 	int32 HoursPerMonth() const { return DaysPerMonth * 24; }
+	/** Hours simulated in the month that contains this hour. The first month is shorter: the game starts at StartHour. */
+	int32 HoursSimulatedInMonthOf(int64 HourIndex) const;
+	/** Calendar hours that one simulated hour of the current month stands for. Applied once, in StepHour. */
+	float MonthScale() const;
+	/** Power all finished buildings use right now (kW). */
+	float TownDemandKW() const;
 	static float RingDistance(const FWindwardBuilding& B, const FIntPoint& C);
 	template <typename Fn> void ForEachInRing(const FWindwardBuilding& B, int32 Radius, Fn&& Callback) const;
 	float NextRandom();
@@ -971,7 +985,7 @@ private:
 	TArray<bool> BlackoutMonths;
 	TSet<FName> SaidFlags;
 
-	// Month-to-date accumulators (kWh, tonnes)
+	// Month-to-date accumulators (kWh, tonnes), already scaled to a calendar month by MonthScale()
 	float MonthUsedKWh = 0.0f;
 	float MonthCleanKWh = 0.0f;
 	float MonthCoalKWh = 0.0f;

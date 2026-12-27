@@ -64,6 +64,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Placement", meta = (ClampMin = "0"))
 	int32 Cost = 0;
 
+	/** Months it takes to build. 0 = instantly. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Placement", meta = (ClampMin = "0"))
+	int32 BuildMonths = 1;
+
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Placement")
 	bool bPlayerCanPlace = true;
 

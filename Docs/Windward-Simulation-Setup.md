@@ -78,10 +78,10 @@ Everything the HUD needs is Blueprint-ready on the `WindwardSimulation` actor:
 
 - **Events:** `On Hour Passed` and `On Month Passed` give the full `Windward Metrics` struct. `On Message` gives citizen lines and Field Notes (Speaker, Message). `On Game Ended` gives Won and Reason.
 - **Goal bar:** `Get Metrics`, then `Get Goal Stars` for 0 to 3 stars per goal.
-- **Hover card:** the controller's `Get Hovered Cell`, then `Get Building At`. The building struct has Happiness, `Happiness Factors` (the "why" list), Connected To Power and Dark. `Get Output Now KW` and `Get Carbon Payback Days` cover energy buildings.
+- **Hover card:** the controller's `Get Hovered Cell`, then `Get Building At`. The building struct has Happiness, `Happiness Factors` (the "why" list), Connected To Power and Dark. `Get Output Now KW` and `Get Carbon Payback Months` cover energy buildings.
 - **Inspect actions:** `Repair Home`, `Insulate Home`, `Add Rooftop Solar`, `Set Coal Plant Open`.
 - **Overlays:** `Get Pollution At`, `Get Noise At`, `Is Cell Powered`, `Get Zone At`.
-- **Testing:** `Advance Hours` runs time forward instantly (720 hours = 1 month).
+- **Testing:** `Advance Hours` runs time forward instantly (24 hours = 1 month).
 
 ## What it does (in one breath)
 

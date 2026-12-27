@@ -774,10 +774,10 @@ void AWindwardHUD::DrawInspectPanel(float S)
 	{
 		Line(FString::Printf(TEXT("Output now %.0f of %.0f kW"), Simulation->GetOutputNowKW(B.Id), D->MaxOutputKW), ColGood);
 		Line(FString::Printf(TEXT("CO2 avoided so far %.1f t"), B.CO2SavedTonnes), ColGood);
-		const float Payback = Simulation->GetCarbonPaybackDays(B.Id);
+		const float Payback = Simulation->GetCarbonPaybackMonths(B.Id);
 		if (Payback > 0.0f)
 		{
-			Line(FString::Printf(TEXT("Pays back its build CO2 in about %.0f days"), Payback), ColMuted);
+			Line(FString::Printf(TEXT("Pays back its build CO2 in about %.1f months"), Payback), ColMuted);
 		}
 	}
 	else if (R == EWindwardRole::Battery)
