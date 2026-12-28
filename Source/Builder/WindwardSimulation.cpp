@@ -230,6 +230,7 @@ void AWindwardSimulation::StartNewGame()
 	PlumePush = 1.0f;
 
 	// ----- Grid and starting town -----
+	NetworkStreetlights.Reset();
 	bNetworkDirty = true;
 	bEnvironmentDirty = true;
 	bRoadGridDirty = true;
@@ -889,6 +890,8 @@ void AWindwardSimulation::StepHour()
 
 	const float Sun = IsDaylight(Hour) ? SolarDaylightFactor : 0.0f;
 	const float WindF = WindFactor();
+	const bool bEvening = IsEvening(Hour);
+	auto UseNow = [this, bEvening](const FWindwardBuilding& B) { return PowerUse(B) + (bEvening ? HomeLightingUse(B) : 0.0f); };
 	// The only place energy and CO2 are scaled up to a calendar month. Live kW and battery charge stay unscaled.
 	const float Scale = MonthScale();
 
@@ -897,7 +900,9 @@ void AWindwardSimulation::StepHour()
 		float Clean = 0.0f;
 		/** Part of Clean made by developers' generators. */
 		float Developer = 0.0f;
+		/** Buildings and streetlights. */
 		float Demand = 0.0f;
+		float Streetlights = 0.0f;
 		TArray<int32> Sources;
 		TArray<int32> Batteries;
 		TArray<int32> Consumers;
@@ -905,6 +910,14 @@ void AWindwardSimulation::StepHour()
 	};
 	TArray<FNet> Nets;
 	Nets.SetNum(NetworkHasSource.Num());
+	if (bEvening)
+	{
+		for (int32 i = 0; i < Nets.Num(); ++i)
+		{
+			Nets[i].Streetlights = NetworkStreetlights[i] * StreetlightKW;
+			Nets[i].Demand = Nets[i].Streetlights;
+		}
+	}
 
 	for (int32 i = 0; i < Buildings.Num(); ++i)
 	{
@@ -930,7 +943,7 @@ void AWindwardSimulation::StepHour()
 		{
 			Net.Coal = i;
 		}
-		const float Use = PowerUse(B);
+		const float Use = UseNow(B);
 		if (Use > 0.0f)
 		{
 			Net.Demand += Use;
@@ -938,7 +951,7 @@ void AWindwardSimulation::StepHour()
 		}
 	}
 
-	float TotDemand = 0, TotClean = 0, TotBatt = 0, TotCoal = 0, TotShort = 0, TotWaste = 0, BattStored = 0, BattCap = 0;
+	float TotDemand = 0, TotClean = 0, TotBatt = 0, TotCoal = 0, TotShort = 0, TotLightsOff = 0, TotWaste = 0, BattStored = 0, BattCap = 0;
 	bool bAnyBlackout = false;
 
 	for (FNet& Net : Nets)
@@ -995,6 +1008,11 @@ void AWindwardSimulation::StepHour()
 			MonthCoalCO2 += FromCoal * Scale / 1000.0f * Coal.Data->CO2PerMWh;
 		}
 
+		// Streetlights go dark first. That is not a blackout.
+		const float LightsOffKW = FMath::Clamp(Remaining, 0.0f, Net.Streetlights);
+		Remaining -= LightsOffKW;
+		TotLightsOff += LightsOffKW;
+
 		// Blackout: darken consumers furthest from power until demand fits supply.
 		float DarkKW = 0.0f;
 		if (Remaining > 0.01f)
@@ -1009,13 +1027,13 @@ void AWindwardSimulation::StepHour()
 				FWindwardBuilding& C = Buildings[CI];
 				C.bDark = true;
 				++C.BlackoutHoursThisMonth;
-				DarkKW += PowerUse(C);
+				DarkKW += UseNow(C);
 				// A blackout if its network has a source that falls short, or it lost power it once had.
 				bAnyBlackout |= C.bConnectedToPower || C.bEverPowered;
 			}
 			TotShort += Remaining;
 		}
-		// Power homes take from their own roof is not sold.
+		// Power homes take from their own roof is not sold. They pay for the rest at this hour's price.
 		float OwnRoofKW = 0.0f;
 		for (int32 CI : Net.Consumers)
 		{
@@ -1023,7 +1041,10 @@ void AWindwardSimulation::StepHour()
 			C.bEverPowered |= !C.bDark;
 			if (!C.bDark && C.Data->Role == EWindwardRole::Home)
 			{
-				OwnRoofKW += FMath::Min(PowerUse(C), OutputNow(C, Sun, WindF));
+				const float Use = UseNow(C);
+				const float FromRoof = FMath::Min(Use, OutputNow(C, Sun, WindF));
+				OwnRoofKW += FromRoof;
+				C.MonthBill += (Use - FromRoof) * Scale / 1000.0f * GetTariffPrice(Tariff);
 			}
 		}
 
@@ -1038,7 +1059,7 @@ void AWindwardSimulation::StepHour()
 			}
 		}
 
-		const float Served = FMath::Max(0.0f, Net.Demand - DarkKW);
+		const float Served = FMath::Max(0.0f, Net.Demand - LightsOffKW - DarkKW);
 		MonthDemandKWh += Net.Demand * Scale;
 		MonthUsedKWh += Served * Scale;
 		const float CleanDelivered = FMath::Min(Served, CleanUsed + FromBatt);
@@ -1068,6 +1089,7 @@ void AWindwardSimulation::StepHour()
 	Metrics.FromBatteriesKW = TotBatt;
 	Metrics.FromCoalKW = TotCoal;
 	Metrics.ShortfallKW = TotShort;
+	Metrics.StreetlightsOffKW = TotLightsOff;
 	Metrics.WastedKW = TotWaste;
 	Metrics.BatteryFill = BattCap > 0.0f ? BattStored / BattCap : -1.0f;
 
@@ -1188,6 +1210,9 @@ void AWindwardSimulation::StepMonth()
 	// ----- Carbon budget -----
 	CO2Committed += MonthCoalCO2;
 
+	// After the happiness above was counted: high bills lower it from the next month on.
+	CloseEnergyBills();
+
 	// ----- Month report -----
 	LastMonthReport.Month = static_cast<int32>(EndedMonthHour / HoursPerMonth()) + 1;
 	LastMonthReport.Wind = TodayWind;
@@ -1205,6 +1230,8 @@ void AWindwardSimulation::StepMonth()
 	LastMonthReport.People = Metrics.Population;
 	LastMonthReport.BlackoutHours = MonthBlackoutHours;
 	LastMonthReport.LoanOwed = static_cast<float>(LoanOwed);
+	LastMonthReport.EnergyPoorPercent = Metrics.EnergyPoorPercent;
+	LastMonthReport.AverageBillPercent = Metrics.AverageBillPercent;
 
 	// ----- Market -----
 	const EWindwardMarketState NewMarket = Metrics.Happiness < MarketPartlyOpenAt ? EWindwardMarketState::Empty
@@ -1227,6 +1254,10 @@ void AWindwardSimulation::StepMonth()
 			if (B.bLivedIn && B.Happiness < MoveOutBelowHappiness && NextRandom() < MoveOutChance)
 			{
 				B.bLivedIn = false;
+				// The next family starts without a bill.
+				B.LastBill = 0.0f;
+				B.LastBillPercent = -1.0f;
+				B.bEnergyPoor = false;
 				UpdateVisual(B);
 				++Left;
 			}
@@ -1295,6 +1326,28 @@ void AWindwardSimulation::StepMonth()
 	CheckGameEnd();
 }
 
+void AWindwardSimulation::CloseEnergyBills()
+{
+	int32 Households = 0, Poor = 0;
+	float PercentSum = 0.0f;
+	for (FWindwardBuilding& B : Buildings)
+	{
+		if (B.Data->Role == EWindwardRole::Home && B.bLivedIn && B.IsBuilt())
+		{
+			const int32 Count = GetHouseholds(B);
+			B.LastBill = B.MonthBill / Count;
+			B.LastBillPercent = B.LastBill / FMath::Max(HouseholdIncome, 0.01f) * 100.0f;
+			B.bEnergyPoor = B.LastBillPercent > EnergyPoorAbovePercent;
+			Households += Count;
+			Poor += B.bEnergyPoor ? Count : 0;
+			PercentSum += B.LastBillPercent * Count;
+		}
+		B.MonthBill = 0.0f;
+	}
+	Metrics.EnergyPoorPercent = Households > 0 ? 100.0f * Poor / Households : 0.0f;
+	Metrics.AverageBillPercent = Households > 0 ? PercentSum / Households : 0.0f;
+}
+
 void AWindwardSimulation::RebuildNetworks()
 {
 	// Only cells that conduct (buildings, power lines, and roads if they carry power) are visited,
@@ -1337,6 +1390,22 @@ void AWindwardSimulation::RebuildNetworks()
 		}
 		NetworkHasSource.Add(false);
 		++NextNet;
+	}
+
+	TArray<int32> RoadCells;
+	RoadCells.SetNumZeroed(NextNet);
+	for (const TPair<FIntPoint, uint8>& P : RoadLayer.Cells)
+	{
+		const int32 Net = NetworkOf.Get(P.Key);
+		if (Net != INDEX_NONE)
+		{
+			++RoadCells[Net];
+		}
+	}
+	NetworkStreetlights.Reset();
+	for (const int32 Count : RoadCells)
+	{
+		NetworkStreetlights.Add(Count / FMath::Max(1, RoadCellsPerStreetlight));
 	}
 
 	// Distance (in cells along the network) from the nearest power source, used to decide who goes dark first.
@@ -1490,6 +1559,7 @@ void AWindwardSimulation::RecalculateEnvironment()
 			Add(LOCTEXT("HPoll", "Pollution"), -FMath::RoundToInt(PollutionLayer.Get(I) * PollutionHappinessFactor));
 			Add(LOCTEXT("HNoise", "Noise"), -NoiseLayer.Get(I));
 			Add(LOCTEXT("HNoPower", "No power this month"), B.BlackoutHoursThisMonth > 0 ? -BlackoutPenalty : 0);
+			Add(LOCTEXT("HBills", "High energy bills"), B.bEnergyPoor ? -HighBillPenalty : 0);
 			Add(LOCTEXT("HJobs", "Too few jobs in town"), UnemploymentHit);
 			Add(LOCTEXT("HClean", "Proud of clean power"), CleanPride);
 			Add(LOCTEXT("HClimate", "Worried: carbon budget running out"), bClimateWorry ? -ClimateWorryPenalty : 0);
@@ -2021,6 +2091,36 @@ float AWindwardSimulation::PowerUse(const FWindwardBuilding& B) const
 		return B.bLivedIn ? B.Data->PowerUseKW * (B.bInsulated ? InsulatedPowerMultiplier : 1.0f) : 0.0f;
 	}
 	return B.Data->PowerUseKW;
+}
+
+float AWindwardSimulation::HomeLightingUse(const FWindwardBuilding& B) const
+{
+	return B.Data->Role == EWindwardRole::Home && B.bLivedIn && B.IsBuilt() ? HomeLightingKW * GetHouseholds(B) : 0.0f;
+}
+
+int32 AWindwardSimulation::GetHouseholds(const FWindwardBuilding& B) const
+{
+	return FMath::Max(1, B.Data->Residents / FMath::Max(1, ResidentsPerHousehold));
+}
+
+float AWindwardSimulation::GetTownDemandKW(bool bEvening) const
+{
+	float Total = 0.0f;
+	for (const FWindwardBuilding& B : Buildings)
+	{
+		if (B.NetworkId != INDEX_NONE)
+		{
+			Total += PowerUse(B) + (bEvening ? HomeLightingUse(B) : 0.0f);
+		}
+	}
+	if (bEvening)
+	{
+		for (const int32 Count : NetworkStreetlights)
+		{
+			Total += Count * StreetlightKW;
+		}
+	}
+	return Total;
 }
 
 float AWindwardSimulation::TownDemandKW() const
@@ -3122,7 +3222,7 @@ void AWindwardSimulation::ShowDebugText() const
 		FString::Printf(TEXT("Goal 9  Jobs %.0f%% (%d of %d workers, target %.0f%%)  [%d/3]"), M.JobsPercent, M.Employed, M.Workers, JobsTarget, G9),
 		FString::Printf(TEXT("Goal 11 Happiness %.0f (target %.0f)  market %s  people %d  [%d/3]"), M.Happiness, HappinessTarget, MarketNames[static_cast<int32>(M.Market)], M.Population, G11),
 		FString::Printf(TEXT("Goal 13 CO2 %.0f of %.0f t budget  (now %.0f t/yr)  [%d/3]"), M.CO2UsedTonnes, M.CarbonBudgetTonnes, M.CO2RateTonnesPerYear, G13),
-		FString::Printf(TEXT("Power  need %.0f kW = sun+wind %.0f + battery %.0f + coal %.0f + short %.0f  wasted %.0f"), M.DemandKW, M.SunAndWindKW, M.FromBatteriesKW, M.FromCoalKW, M.ShortfallKW, M.WastedKW),
+		FString::Printf(TEXT("Power  need %.0f kW = sun+wind %.0f + battery %.0f + coal %.0f + short %.0f + streetlights off %.0f  wasted %.0f"), M.DemandKW, M.SunAndWindKW, M.FromBatteriesKW, M.FromCoalKW, M.ShortfallKW, M.StreetlightsOffKW, M.WastedKW),
 		FString::Printf(TEXT("Money  %d coins  (last month %+d)"), M.Money, M.LastMonthNet)
 	};
 	// Keys are drawn newest-first, so add bottom line first to keep the order readable.

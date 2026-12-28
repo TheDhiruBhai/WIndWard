@@ -374,7 +374,7 @@ void AWindwardHUD::DrawTopBar(float S)
 	DrawCard(X, CY, CW, CH, TEXT("SDG 11  HAPPINESS"), FString::Printf(TEXT("%.0f"), Happy), Grade(Happy, Simulation->HappinessTarget),
 		Happy / 100.0f, Grade(Happy, Simulation->HappinessTarget), Simulation->HappinessTarget / 100.0f, G11, S);
 	AddButton(X, CY, CW, CH, [this]() { ToggleGoalsPanel(); });
-	Tip(X, CW, TEXT("SDG 11 Happiness. Up: parks, a busy market, insulation, pride in clean power. Down: smoke, noise, blackouts, too few jobs, a carbon budget running out."));
+	Tip(X, CW, TEXT("SDG 11 Happiness. Up: parks, a busy market, insulation, pride in clean power. Down: smoke, noise, blackouts, high energy bills, too few jobs, a carbon budget running out."));
 	X += CW + Gap;
 
 	const float Clean = Roll(TEXT("Clean"), M.CleanPowerPercent);
@@ -405,7 +405,9 @@ void AWindwardHUD::DrawTopBar(float S)
 	// Power mix right now: stacked bar of where this hour's power comes from.
 	const float Demand = Roll(TEXT("Demand"), M.DemandKW);
 	const float PW = CW + 30.0f * S;
-	Tip(X, PW, TEXT("Power right now. Bar: green sun and wind, blue batteries, grey coal, red shortfall (blackout). Batteries fill from spare clean power."));
+	Tip(X, PW, FString::Printf(TEXT("Power right now. The town needs %.0f kW by day and %.0f kW in the evening (%02d:00 to %02d:00), when homes and streetlights are lit. Bar: green sun and wind, blue batteries, grey coal, red shortfall (blackout). Batteries fill from spare clean power.%s"),
+		Simulation->GetTownDemandKW(false), Simulation->GetTownDemandKW(true), Simulation->EveningStartHour, Simulation->EveningEndHour,
+		M.StreetlightsOffKW > 0.01f ? TEXT(" Streetlights are off now to save power.") : TEXT("")));
 	DrawCard(X, CY, PW, CH, TEXT("POWER NOW"), FString::Printf(TEXT("%s kW"), *Thousands(FMath::RoundToInt(Demand))),
 		M.ShortfallKW > 0.5f ? ColBad : ColText, -1.0f, ColText, 0.0f, -1, S);
 	{
@@ -839,6 +841,16 @@ void AWindwardHUD::DrawInspectPanel(float S)
 				Line(FString::Printf(TEXT("   %+d  %s"), F[i].Amount, *F[i].Reason.ToString()), F[i].Amount >= 0 ? ColGood : ColBad);
 			}
 			Line(FString::Printf(TEXT("Power use %.1f kW%s"), D->PowerUseKW * (B.bInsulated ? Simulation->InsulatedPowerMultiplier : 1.0f), B.bInsulated ? TEXT("  (insulated)") : TEXT("")), ColText);
+			Line(FString::Printf(TEXT("   + %.1f kW lights in the evening"), Simulation->HomeLightingKW * Simulation->GetHouseholds(B)), ColMuted);
+			if (B.LastBillPercent < 0.0f)
+			{
+				Line(TEXT("Energy bill: none yet"), ColMuted);
+			}
+			else
+			{
+				Line(FString::Printf(TEXT("Energy bill %.2f coins%s, %.1f%% of income"), B.LastBill,
+					Simulation->GetHouseholds(B) > 1 ? TEXT(" per household") : TEXT(""), B.LastBillPercent), B.bEnergyPoor ? ColBad : ColText);
+			}
 			if (B.bRooftopSolar)
 			{
 				Line(FString::Printf(TEXT("Rooftop solar fitted, owner: %s"), OwnerName(B.GetPowerOwner())), ColGood);
@@ -1153,6 +1165,11 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	FSection Price{ TEXT("POWER PRICE, COINS PER MWH") };
 	Price.Rows.Add({ TEXT("Sold last month"),
 		Last.Month > 0 ? FString::Printf(TEXT("%.0f MWh"), Simulation->GetLastMonthReport().SoldMWh) : FString(TEXT("-")), ColText });
+	const FWindwardMetrics M = Simulation->GetMetrics();
+	Price.Rows.Add({ TEXT("Average energy bill last month"),
+		Last.Month > 0 ? FString::Printf(TEXT("%.1f%% of income"), M.AverageBillPercent) : FString(TEXT("-")), ColText });
+	Price.Rows.Add({ FString::Printf(TEXT("Energy poor homes (bill over %.0f%%)"), Simulation->EnergyPoorAbovePercent),
+		Last.Month > 0 ? FString::Printf(TEXT("%.0f%%"), M.EnergyPoorPercent) : FString(TEXT("-")), M.EnergyPoorPercent > 0.0f ? ColBad : ColText });
 	AWindwardSimulation* Sim = Simulation;
 	auto AddPrice = [&Price, Sim](const TCHAR* Name, EWindwardTariff T)
 	{

@@ -188,6 +188,22 @@ struct FWindwardBuilding
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
 	TArray<FWindwardHappinessFactor> HappinessFactors;
 
+	/** Homes: coins owed for grid power so far this month, for the whole building. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	float MonthBill = 0.0f;
+
+	/** Homes: last month's energy bill of one household, in coins. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	float LastBill = 0.0f;
+
+	/** Homes: LastBill as a % of household income. Below 0 = this family has had no bill yet. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	float LastBillPercent = -1.0f;
+
+	/** Homes: last month's bill was too high a share of income. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	bool bEnergyPoor = false;
+
 	/** 0-1. Buildings do nothing (no power, jobs, homes, smoke) until construction reaches 1. */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
 	float BuildProgress = 1.0f;
@@ -263,6 +279,10 @@ struct FWindwardMetrics
 	// Money
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Money") int32 Money = 0;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Money") int32 LastMonthNet = 0;
+	/** Share of households whose energy bill last month was over EnergyPoorAbovePercent of income (0-100). */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Money") float EnergyPoorPercent = 0.0f;
+	/** Average energy bill last month, as a % of household income. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Money") float AverageBillPercent = 0.0f;
 
 	// Power right now (this hour)
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Power") float DemandKW = 0.0f;
@@ -270,6 +290,8 @@ struct FWindwardMetrics
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Power") float FromBatteriesKW = 0.0f;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Power") float FromCoalKW = 0.0f;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Power") float ShortfallKW = 0.0f;
+	/** Streetlights switched off because there is not enough power. Not a blackout, so not part of ShortfallKW. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Power") float StreetlightsOffKW = 0.0f;
 	/** Spare clean power nothing could use or store this hour. */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Power") float WastedKW = 0.0f;
 	/** 0-1, or -1 when no batteries are built. */
@@ -306,6 +328,9 @@ struct FWindwardMonthReport
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 BlackoutHours = 0;
 	/** Green loan still owed after this month's payment. */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") float LoanOwed = 0.0f;
+	/** Same as in the metrics, for this month's bills. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") float EnergyPoorPercent = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") float AverageBillPercent = 0.0f;
 };
 
 /** One kind of income or cost in a month. */
@@ -553,6 +578,25 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Energy")
 	float InsulatedPowerMultiplier = 0.7f;
 
+	/** Lights are on from this hour... */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Lighting", meta = (ClampMin = "0", ClampMax = "24"))
+	int32 EveningStartHour = 18;
+
+	/** ...until this hour (24 = midnight). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Lighting", meta = (ClampMin = "0", ClampMax = "24"))
+	int32 EveningEndHour = 24;
+
+	/** Evening lighting of one household. Insulation does not reduce it. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Lighting", meta = (ClampMin = "0"))
+	float HomeLightingKW = 0.3f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Lighting", meta = (ClampMin = "0"))
+	float StreetlightKW = 0.1f;
+
+	/** One streetlight for this many road cells. Only roads on a power network have them. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Lighting", meta = (ClampMin = "1"))
+	int32 RoadCellsPerStreetlight = 2;
+
 	/** Phase 1 shortcut: roads carry power, so a separate power line is optional. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Energy")
 	bool bRoadsCarryPower = false;
@@ -575,6 +619,22 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money", meta = (ClampMin = "0"))
 	float FullCostPricePerMWh = 3.5f;
+
+	/** Coins one household earns a month. Its energy bill is compared with this. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Energy Bills", meta = (ClampMin = "0.01"))
+	float HouseholdIncome = 20.0f;
+
+	/** A home is energy poor if its bill is over this % of income. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Energy Bills", meta = (ClampMin = "0"))
+	float EnergyPoorAbovePercent = 10.0f;
+
+	/** Happiness an energy poor home loses in the month after the bill. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Energy Bills", meta = (ClampMin = "0"))
+	int32 HighBillPenalty = 5;
+
+	/** A home building holds Residents / this households (a house 1, a flat block 3). Each has its own income, bill and lights. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Energy Bills", meta = (ClampMin = "1"))
+	int32 ResidentsPerHousehold = 4;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money")
 	float CoalFuelCostPerMWh = 3.5f;
@@ -964,6 +1024,13 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Windward|Money")
 	float GetTariffPrice(EWindwardTariff ForTariff) const;
 
+	/** Power the connected town needs (kW), in the evening with the lights on or during the day. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Power")
+	float GetTownDemandKW(bool bEvening) const;
+
+	/** Households in this home building (at least 1). */
+	int32 GetHouseholds(const FWindwardBuilding& B) const;
+
 	// ================= Green loan =================
 	/** False if this amount can't be borrowed now; OutReason says why. */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Loan")
@@ -1219,7 +1286,13 @@ private:
 	const FWindwardBuilding* FindBuilding(int32 Id) const;
 	/** Makes power now or could: sun, wind, open coal. A battery only stores power, so it is not a source. */
 	bool IsSource(const FWindwardBuilding& B) const;
+	/** Power use without lighting (kW). The same every hour. */
 	float PowerUse(const FWindwardBuilding& B) const;
+	/** Lights of a lived-in home while it is evening (kW). */
+	float HomeLightingUse(const FWindwardBuilding& B) const;
+	bool IsEvening(int32 Hour) const { return Hour >= EveningStartHour && Hour < EveningEndHour; }
+	/** Turns this month's bills into LastBill, energy poverty and the town averages. */
+	void CloseEnergyBills();
 	bool IsConductor(const FIntPoint& C) const;
 	bool TouchesRoad(const FIntPoint& Origin, const FIntPoint& Size) const;
 	bool TouchesPoweredCell(const FIntPoint& Origin, const FIntPoint& Size) const;
@@ -1232,7 +1305,7 @@ private:
 	int32 HoursSimulatedInMonthOf(int64 HourIndex) const;
 	/** Calendar hours that one simulated hour of the current month stands for. Applied once, in StepHour. */
 	float MonthScale() const;
-	/** Power all finished buildings use right now (kW). */
+	/** Power all finished buildings use without lighting (kW). The carbon budget is based on this. */
 	float TownDemandKW() const;
 	static float RingDistance(const FWindwardBuilding& B, const FIntPoint& C);
 	template <typename Fn> void ForEachInRing(const FWindwardBuilding& B, int32 Radius, Fn&& Callback) const;
@@ -1337,6 +1410,8 @@ private:
 	TWindwardLayer<uint8> ZoneLayer;
 	TWindwardLayer<int32> NetworkOf;
 	TArray<bool> NetworkHasSource;
+	/** Streetlights on each network. */
+	TArray<int32> NetworkStreetlights;
 	TWindwardLayer<float> PollutionLayer;
 	TWindwardLayer<int32> NoiseLayer;
 	TWindwardLayer<uint8> ParkRing;

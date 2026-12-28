@@ -1159,7 +1159,7 @@ namespace
 		ApplyForGrant
 	};
 
-	/** One scripted action, done at the start of Month (1 = the first month). */
+	/** One scripted action, done at the start of Month (1 = the first month). With bRetry it is tried again every month until it works. */
 	struct FEconStep
 	{
 		int32 Month;
@@ -1170,6 +1170,7 @@ namespace
 		int32 Amount = 0;
 		EWindwardGrantPromise Promise = EWindwardGrantPromise::CleanPower;
 		EWindwardOwner Owner = EWindwardOwner::Town;
+		bool bRetry = false;
 	};
 
 	struct FEconPlan
@@ -1187,7 +1188,7 @@ namespace
 		const FEconStep Turbine{ .Month = 3, .Action = EEconAction::PlaceAwayFromHomes, .Building = TEXT("DA_CommunityWind") };
 		const FEconStep DevTurbine{ .Month = 3, .Action = EEconAction::PlaceAwayFromHomes, .Building = TEXT("DA_CommunityWind"), .Owner = EWindwardOwner::Developer };
 		const FEconStep BorrowForShares{ .Month = 3, .Action = EEconAction::TakeLoan, .Amount = 1000 };
-		const FEconStep SharesTurbine{ .Month = 3, .Action = EEconAction::PlaceAwayFromHomes, .Building = TEXT("DA_CommunityWind"), .Owner = EWindwardOwner::Community };
+		const FEconStep SharesTurbine{ .Month = 3, .Action = EEconAction::PlaceAwayFromHomes, .Building = TEXT("DA_CommunityWind"), .Owner = EWindwardOwner::Community, .bRetry = true };
 		const FEconStep Grant{ .Month = 6, .Action = EEconAction::ApplyForGrant, .Promise = EWindwardGrantPromise::CleanPower };
 		static const TArray<FEconPlan> Plans = {
 			{ TEXT("Nothing"), {} },
@@ -1228,8 +1229,20 @@ namespace
 		return false;
 	}
 
-	bool RunEconStep(AWindwardSimulation& Sim, const FEconStep& Step, const TArray<TObjectPtr<UWindwardBuildingData>>& BuildMenu, const FIntPoint& GridSize)
+	/** Does the step in this month. False if it did not work; the log says why. */
+	bool RunEconStep(AWindwardSimulation& Sim, const FEconStep& Step, int32 Month, const TArray<TObjectPtr<UWindwardBuildingData>>& BuildMenu, const FIntPoint& GridSize)
 	{
+		auto LogFailure = [&Step, Month](const FString& What)
+		{
+			if (Step.bRetry)
+			{
+				UE_LOG(LogTemp, Display, TEXT("WindwardEconTest: month %d, %s (tries again next month)"), Month, *What);
+			}
+			else
+			{
+				UE_LOG(LogTemp, Error, TEXT("WindwardEconTest: month %d, %s"), Month, *What);
+			}
+		};
 		if (Step.Action == EEconAction::SetTariff)
 		{
 			Sim.SetTariff(Step.Tariff);
@@ -1243,7 +1256,7 @@ namespace
 			{
 				return bLoan ? Sim.TakeLoan(Step.Amount) : Sim.ApplyForGrant(Step.Promise);
 			}
-			UE_LOG(LogTemp, Error, TEXT("WindwardEconTest: month %d, no %s: %s"), Step.Month, bLoan ? TEXT("loan") : TEXT("grant"), *Why.ToString());
+			LogFailure(FString::Printf(TEXT("no %s: %s"), bLoan ? TEXT("loan") : TEXT("grant"), *Why.ToString()));
 			return false;
 		}
 		const TObjectPtr<UWindwardBuildingData>* Found = BuildMenu.FindByPredicate(
@@ -1267,7 +1280,7 @@ namespace
 						&& !IsHomeWithin(Sim, Cell, Data->Footprint, Data->NoiseRadius)
 						&& Sim.PlaceBuilding(Data, Cell, false, true, true, Step.Owner) != INDEX_NONE)
 					{
-						UE_LOG(LogTemp, Display, TEXT("WindwardEconTest: month %d, placed %s at (%d,%d)"), Step.Month, Step.Building, X, Y);
+						UE_LOG(LogTemp, Display, TEXT("WindwardEconTest: month %d, placed %s at (%d,%d)"), Month, Step.Building, X, Y);
 						return true;
 					}
 				}
@@ -1280,7 +1293,7 @@ namespace
 		{
 			Reason = FText::FromString(TEXT("No free spot."));
 		}
-		UE_LOG(LogTemp, Error, TEXT("WindwardEconTest: month %d, could not place %s: %s"), Step.Month, Step.Building, *Reason.ToString());
+		LogFailure(FString::Printf(TEXT("could not place %s: %s"), Step.Building, *Reason.ToString()));
 		return false;
 	}
 
@@ -1318,26 +1331,38 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed)
 	Simulation->StartingMoney = NormalStartingMoney;
 
 	const FIntPoint GridSize(GridManager->GridSizeX, GridManager->GridSizeY);
-	FString Csv = TEXT("Month,Wind,Money,Net,CleanPercent,CO2Total,DemandMWh,CoalMWh,CleanMWh,Happiness,Workers,Employed,People,BlackoutHours,SoldMWh,LoanOwed\n");
+	FString Csv = TEXT("Month,Wind,Money,Net,CleanPercent,CO2Total,DemandMWh,CoalMWh,CleanMWh,Happiness,Workers,Employed,People,BlackoutHours,SoldMWh,LoanOwed,EnergyPoorPercent,AverageBillPercent\n");
 	FString LedgerCsv = TEXT("Month,Key,Amount,OneOff\n");
 	int32 Rows = 0;
+	TArray<FEconStep> StepsLeft = Found->Steps;
 	int32 FailedSteps = 0;
 	while (true)
 	{
-		for (const FEconStep& Step : Found->Steps)
+		const int32 Month = Rows + 1;
+		for (int32 i = 0; i < StepsLeft.Num();)
 		{
-			if (Step.Month == Rows + 1 && !RunEconStep(*Simulation, Step, BuildMenu, GridSize))
+			const FEconStep Step = StepsLeft[i];
+			if (Step.Month > Month)
 			{
-				++FailedSteps;
+				++i;
+				continue;
 			}
+			const bool bWorked = RunEconStep(*Simulation, Step, Month, BuildMenu, GridSize);
+			if (!bWorked && Step.bRetry)
+			{
+				++i;
+				continue;
+			}
+			FailedSteps += bWorked ? 0 : 1;
+			StepsLeft.RemoveAt(i);
 		}
 		if (!Simulation->AdvanceToMonthEnd())
 		{
 			break;
 		}
 		const FWindwardMonthReport R = Simulation->GetLastMonthReport();
-		Csv += FString::Printf(TEXT("%d,%s,%d,%d,%.1f,%.2f,%.2f,%.2f,%.2f,%.1f,%d,%d,%d,%d,%.2f,%.2f\n"), R.Month, EconWindName(R.Wind), R.Money, R.Net,
-			R.CleanPercent, R.CO2TotalTonnes, R.DemandMWh, R.CoalMWh, R.CleanMWh, R.Happiness, R.Workers, R.Employed, R.People, R.BlackoutHours, R.SoldMWh, R.LoanOwed);
+		Csv += FString::Printf(TEXT("%d,%s,%d,%d,%.1f,%.2f,%.2f,%.2f,%.2f,%.1f,%d,%d,%d,%d,%.2f,%.2f,%.1f,%.2f\n"), R.Month, EconWindName(R.Wind), R.Money, R.Net,
+			R.CleanPercent, R.CO2TotalTonnes, R.DemandMWh, R.CoalMWh, R.CleanMWh, R.Happiness, R.Workers, R.Employed, R.People, R.BlackoutHours, R.SoldMWh, R.LoanOwed, R.EnergyPoorPercent, R.AverageBillPercent);
 		const FWindwardLedger Ledger = Simulation->GetLastLedger();
 		for (const FWindwardLedgerLine& L : Ledger.Lines)
 		{
@@ -1345,6 +1370,9 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed)
 		}
 		++Rows;
 	}
+
+	// Steps that never worked.
+	FailedSteps += StepsLeft.Num();
 
 	const FString BasePath = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("EconTest")
 		/ FString::Printf(TEXT("%s_%d"), Found->Name, Simulation->RandomSeed));
