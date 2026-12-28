@@ -388,7 +388,8 @@ void AWindwardHUD::DrawTopBar(float S)
 	DrawCard(X, CY, CW, CH, TEXT("SDG 9  JOBS"), FString::Printf(TEXT("%.0f%%"), Jobs), Grade(Jobs, Simulation->JobsTarget),
 		Jobs / 100.0f, Grade(Jobs, Simulation->JobsTarget), Simulation->JobsTarget / 100.0f, G9, S);
 	AddButton(X, CY, CW, CH, [this]() { ToggleGoalsPanel(); });
-	Tip(X, CW, TEXT("SDG 9 Jobs: share of workers with a job. Industry zones grow when jobs run short. Unemployment lowers happiness and tax income."));
+	Tip(X, CW, FString::Printf(TEXT("SDG 9 Jobs: %d of %d workers have a job. Jobs on offer: fossil %d, industry %d, construction %d, clean operations %d, services %d. Coal workers retrained for other work: %d of %d. Industry zones grow when jobs run short. Unemployment lowers happiness and tax income."),
+		M.Employed, M.Workers, M.Jobs.Fossil, M.Jobs.Industry, M.Jobs.Construction, M.Jobs.CleanOperations, M.Jobs.Services, Simulation->GetRetrained(), Simulation->RetrainedMax));
 	X += CW + Gap;
 
 	const float Used = Roll(TEXT("CO2"), M.CO2UsedTonnes);
@@ -880,6 +881,8 @@ void AWindwardHUD::DrawInspectPanel(float S)
 	{
 		Line(B.bOpen ? FString::Printf(TEXT("Burning coal: %.0f kW right now"), Simulation->GetOutputNowKW(B.Id)) : FString(TEXT("Closed. No smoke, no CO2.")), B.bOpen ? ColBad : ColGood);
 		Line(FString::Printf(TEXT("%.1f t CO2 per MWh"), D->CO2PerMWh), ColMuted);
+		Line(FString::Printf(TEXT("Coal workers retrained: %d of %d%s"), Simulation->GetRetrained(), Simulation->RetrainedMax,
+			Simulation->IsRetrainingOpen() ? *FString::Printf(TEXT("   (%d coins a month)"), Simulation->RetrainingMonthlyCost) : TEXT("")), ColText);
 	}
 	if (D->PowerUseKW > 0.0f && R != EWindwardRole::CoalPlant)
 	{
@@ -889,7 +892,8 @@ void AWindwardHUD::DrawInspectPanel(float S)
 	}
 
 	// Actions this building offers, each tied to a goal.
-	struct FAction { FString Label; TFunction<bool()> Run; FString Fail; };
+	/** Blocked = why the button can't be used now (empty = it can). Shown under the button. */
+	struct FAction { FString Label; TFunction<bool()> Run; FString Fail; FString Blocked; };
 	TArray<FAction> Actions;
 	AWindwardSimulation* Sim = Simulation;
 	const int32 Id = B.Id;
@@ -916,6 +920,12 @@ void AWindwardHUD::DrawInspectPanel(float S)
 			Actions.Add({ FString::Printf(TEXT("Reopen coal plant   %d coins"), Sim->ReopenCoalCost), [Sim, Id]() { return Sim->SetCoalPlantOpen(Id, true); }, TEXT("Not enough money to reopen.") });
 		}
 	}
+	if (R == EWindwardRole::CoalPlant && !Sim->IsRetrainingOpen() && Sim->GetRetrained() < Sim->RetrainedMax)
+	{
+		FText Why;
+		Sim->CanOpenRetraining(Why);
+		Actions.Add({ FString::Printf(TEXT("Open retraining centre   %d coins   (SDG 9)"), Sim->RetrainingOpenCost), [Sim]() { return Sim->OpenRetraining(); }, TEXT("Can't open it right now."), Why.ToString() });
+	}
 	FText NoDemolish;
 	if (B.bPlayerBuilt && Sim->CanRemoveBuilding(Id, NoDemolish))
 	{
@@ -924,7 +934,12 @@ void AWindwardHUD::DrawInspectPanel(float S)
 
 	const float W = 330.0f * S;
 	const float LineH = 19.0f * S, BtnH = 32.0f * S;
-	const float H = 70.0f * S + Lines.Num() * LineH + (Actions.Num() > 0 ? 12.0f * S + Actions.Num() * (BtnH + 6.0f * S) : 0.0f) + 26.0f * S;
+	int32 NumBlocked = 0;
+	for (const FAction& A : Actions)
+	{
+		NumBlocked += A.Blocked.IsEmpty() ? 0 : 1;
+	}
+	const float H = 70.0f * S + Lines.Num() * LineH + (Actions.Num() > 0 ? 12.0f * S + Actions.Num() * (BtnH + 6.0f * S) + NumBlocked * LineH : 0.0f) + 26.0f * S;
 	const float X = Canvas->SizeX - W - 16.0f * S;
 	const float Y = 70.0f * S + 165.0f * S;
 	DrawPanel(X, Y, W, H, PanelColor);
@@ -947,9 +962,17 @@ void AWindwardHUD::DrawInspectPanel(float S)
 	}
 	for (const FAction& A : Actions)
 	{
-		DrawRect(FLinearColor(AccentColor.R, AccentColor.G, AccentColor.B, 0.22f), X + 12.0f * S, LY, W - 24.0f * S, BtnH);
-		DrawRect(AccentColor, X + 12.0f * S, LY, 3.0f * S, BtnH);
-		DrawLabel(A.Label, X + 24.0f * S, LY + BtnH * 0.5f - 8.0f * S, ColText, Small, 1.0f * S);
+		const bool bBlocked = !A.Blocked.IsEmpty();
+		DrawRect(FLinearColor(AccentColor.R, AccentColor.G, AccentColor.B, bBlocked ? 0.07f : 0.22f), X + 12.0f * S, LY, W - 24.0f * S, BtnH);
+		DrawRect(bBlocked ? ColMuted : AccentColor, X + 12.0f * S, LY, 3.0f * S, BtnH);
+		DrawLabel(A.Label, X + 24.0f * S, LY + BtnH * 0.5f - 8.0f * S, bBlocked ? ColMuted : ColText, Small, 1.0f * S);
+		if (bBlocked)
+		{
+			LY += BtnH + 2.0f * S;
+			DrawLabel(A.Blocked, X + 24.0f * S, LY, ColWarn, Small, 0.9f * S);
+			LY += LineH + 4.0f * S;
+			continue;
+		}
 		const TFunction<bool()> Run = A.Run;
 		const FString Fail = A.Fail;
 		AddButton(X + 12.0f * S, LY, W - 24.0f * S, BtnH, [this, Run, Fail]()

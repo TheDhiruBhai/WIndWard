@@ -83,6 +83,25 @@ enum class EWindwardOwner : uint8
 	Household
 };
 
+/** Jobs on offer in town, by sector. */
+USTRUCT(BlueprintType)
+struct FWindwardJobs
+{
+	GENERATED_BODY()
+
+	/** At the coal plant. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Goal 9") int32 Fossil = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Goal 9") int32 Industry = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Goal 9") int32 Construction = 0;
+	/** Running finished community wind and solar, whoever owns it. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Goal 9") int32 CleanOperations = 0;
+	/** Market, school, clinic and town hall. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Goal 9") int32 Services = 0;
+
+	int32 Other() const { return Industry + Construction + CleanOperations + Services; }
+	int32 Total() const { return Fossil + Other(); }
+};
+
 /** One line of a home's "Why is Happiness X?" breakdown. */
 USTRUCT(BlueprintType)
 struct FWindwardHappinessFactor
@@ -263,6 +282,8 @@ struct FWindwardMetrics
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Goal 9") int32 Workers = 0;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Goal 9") int32 Employed = 0;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Goal 9") int32 JobsAvailable = 0;
+	/** JobsAvailable, split by sector. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Goal 9") FWindwardJobs Jobs;
 
 	// Goal 11: liveable town
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Goal 11") float Happiness = 50.0f;
@@ -323,6 +344,10 @@ struct FWindwardMonthReport
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") float Happiness = 0.0f;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 Workers = 0;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 Employed = 0;
+	/** Jobs on offer when Employed was counted. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") FWindwardJobs Jobs;
+	/** Coal workers already retrained when Employed was counted. This month's course counts from the next month. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 Retrained = 0;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 People = 0;
 	/** Simulated hours with a blackout somewhere in town (a month has 24, the first one 16). */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 BlackoutHours = 0;
@@ -720,6 +745,38 @@ public:
 	/** AddSupport() amount when the player picks a private developer. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Ownership")
 	int32 DeveloperSupport = 5;
+
+	/** Jobs on each building site. Community shares count from the start of building, not while money is raised. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Jobs", meta = (ClampMin = "0"))
+	int32 ConstructionJobsPerProject = 10;
+
+	/** Data Assets that need people to run them once finished, whoever owns them. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Jobs")
+	TArray<FName> CleanJobsBuildings = { FName(TEXT("DA_CommunityWind")), FName(TEXT("DA_CommunitySolar")) };
+
+	/** Jobs for each MW of maximum output of those buildings. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Jobs", meta = (ClampMin = "0"))
+	float CleanJobsPerMW = 8.0f;
+
+	/** Jobs at each town service (school, clinic, town hall). The market's jobs are in its Data Asset. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Jobs", meta = (ClampMin = "0"))
+	int32 TownServiceJobs = 5;
+
+	/** Coins to open the retraining centre. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Jobs", meta = (ClampMin = "0"))
+	int32 RetrainingOpenCost = 800;
+
+	/** Coins a month while the retraining centre is open. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Jobs", meta = (ClampMin = "0"))
+	int32 RetrainingMonthlyCost = 20;
+
+	/** Coal workers retrained each month. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Jobs", meta = (ClampMin = "1"))
+	int32 RetrainedPerMonth = 8;
+
+	/** The centre closes by itself once this many are retrained. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Jobs", meta = (ClampMin = "0"))
+	int32 RetrainedMax = 80;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money")
 	int32 RoadCostPerCell = 5;
@@ -1168,6 +1225,22 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Windward|Actions")
 	bool SetCoalPlantOpen(int32 BuildingId, bool bInOpen);
 
+	// ================= Retraining centre =================
+	/** False if the retraining centre can't be opened now; OutReason says why. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Jobs")
+	bool CanOpenRetraining(FText& OutReason) const;
+
+	/** Opens the centre. It retrains coal workers for other jobs every month, then closes by itself. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Jobs")
+	bool OpenRetraining();
+
+	UFUNCTION(BlueprintPure, Category = "Windward|Jobs")
+	bool IsRetrainingOpen() const { return bRetrainingOpen; }
+
+	/** Coal workers who can do other jobs. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Jobs")
+	int32 GetRetrained() const { return Retrained; }
+
 	/** True once the carbon budget has run out. Coal plants can then never open again. */
 	UFUNCTION(BlueprintPure, Category = "Windward|Query")
 	bool IsClimateEmergency() const { return bClimateEmergency; }
@@ -1265,6 +1338,8 @@ private:
 	/** Adds a month's interest, takes the payment off the balance and returns the coins to pay. Called once a month. */
 	int32 StepLoan();
 	void ClearLoan();
+	/** Retrains this month's group and closes the centre when everyone is done. Called once a month, after Employed is counted. */
+	void StepRetraining();
 	/** True if the town itself closed every coal plant. A climate emergency closure does not count. */
 	bool IsCoalClosedByTown() const;
 	/** Month-end check of the grant promise. Must run before the month's ledger closes. */
@@ -1417,6 +1492,8 @@ private:
 	TWindwardLayer<uint8> ParkRing;
 	TWindwardLayer<uint8> MarketRing;
 
+	/** A property, so "getall" can show it in tests. */
+	UPROPERTY()
 	FWindwardMetrics Metrics;
 	bool bPaused = false;
 	float Speed = 1.0f;
@@ -1454,6 +1531,11 @@ private:
 	EWindwardGrantPromise GrantPromise = EWindwardGrantPromise::CleanPower;
 	UPROPERTY()
 	int32 GrantDeadlineMonth = 0;
+
+	UPROPERTY()
+	bool bRetrainingOpen = false;
+	UPROPERTY()
+	int32 Retrained = 0;
 
 	UPROPERTY()
 	FWindwardLedger CurrentLedger;

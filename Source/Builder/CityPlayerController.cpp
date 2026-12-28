@@ -1331,7 +1331,7 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed)
 	Simulation->StartingMoney = NormalStartingMoney;
 
 	const FIntPoint GridSize(GridManager->GridSizeX, GridManager->GridSizeY);
-	FString Csv = TEXT("Month,Wind,Money,Net,CleanPercent,CO2Total,DemandMWh,CoalMWh,CleanMWh,Happiness,Workers,Employed,People,BlackoutHours,SoldMWh,LoanOwed,EnergyPoorPercent,AverageBillPercent\n");
+	FString Csv = TEXT("Month,Wind,Money,Net,CleanPercent,CO2Total,DemandMWh,CoalMWh,CleanMWh,Happiness,Workers,Employed,People,BlackoutHours,SoldMWh,LoanOwed,EnergyPoorPercent,AverageBillPercent,JobsFossil,JobsIndustry,JobsConstruction,JobsCleanOps,JobsServices,Retrained\n");
 	FString LedgerCsv = TEXT("Month,Key,Amount,OneOff\n");
 	int32 Rows = 0;
 	TArray<FEconStep> StepsLeft = Found->Steps;
@@ -1361,8 +1361,9 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed)
 			break;
 		}
 		const FWindwardMonthReport R = Simulation->GetLastMonthReport();
-		Csv += FString::Printf(TEXT("%d,%s,%d,%d,%.1f,%.2f,%.2f,%.2f,%.2f,%.1f,%d,%d,%d,%d,%.2f,%.2f,%.1f,%.2f\n"), R.Month, EconWindName(R.Wind), R.Money, R.Net,
-			R.CleanPercent, R.CO2TotalTonnes, R.DemandMWh, R.CoalMWh, R.CleanMWh, R.Happiness, R.Workers, R.Employed, R.People, R.BlackoutHours, R.SoldMWh, R.LoanOwed, R.EnergyPoorPercent, R.AverageBillPercent);
+		Csv += FString::Printf(TEXT("%d,%s,%d,%d,%.1f,%.2f,%.2f,%.2f,%.2f,%.1f,%d,%d,%d,%d,%.2f,%.2f,%.1f,%.2f,%d,%d,%d,%d,%d,%d\n"), R.Month, EconWindName(R.Wind), R.Money, R.Net,
+			R.CleanPercent, R.CO2TotalTonnes, R.DemandMWh, R.CoalMWh, R.CleanMWh, R.Happiness, R.Workers, R.Employed, R.People, R.BlackoutHours, R.SoldMWh, R.LoanOwed, R.EnergyPoorPercent, R.AverageBillPercent,
+			R.Jobs.Fossil, R.Jobs.Industry, R.Jobs.Construction, R.Jobs.CleanOperations, R.Jobs.Services, R.Retrained);
 		const FWindwardLedger Ledger = Simulation->GetLastLedger();
 		for (const FWindwardLedgerLine& L : Ledger.Lines)
 		{

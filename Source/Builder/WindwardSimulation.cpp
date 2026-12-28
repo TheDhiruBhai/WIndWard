@@ -208,6 +208,8 @@ void AWindwardSimulation::StartNewGame()
 	GrantStatus = EWindwardGrantStatus::NotTaken;
 	GrantPromise = EWindwardGrantPromise::CleanPower;
 	GrantDeadlineMonth = 0;
+	bRetrainingOpen = false;
+	Retrained = 0;
 	MonthDemandKWh = 0.0f;
 	MonthUsedKWh = 0.0f;
 	MonthCleanKWh = 0.0f;
@@ -865,6 +867,59 @@ bool AWindwardSimulation::SetCoalPlantOpen(int32 BuildingId, bool bInOpen)
 	return true;
 }
 
+bool AWindwardSimulation::CanOpenRetraining(FText& OutReason) const
+{
+	if (bGameOver)
+	{
+		OutReason = LOCTEXT("RetrainGameOver", "The game is over.");
+		return false;
+	}
+	if (bRetrainingOpen)
+	{
+		OutReason = LOCTEXT("RetrainOpen", "The centre is already open.");
+		return false;
+	}
+	if (Retrained >= RetrainedMax)
+	{
+		OutReason = LOCTEXT("RetrainDone", "Everyone is retrained.");
+		return false;
+	}
+	if (Metrics.Money < RetrainingOpenCost)
+	{
+		OutReason = LOCTEXT("RetrainNoMoney", "Not enough money.");
+		return false;
+	}
+	OutReason = FText::GetEmpty();
+	return true;
+}
+
+bool AWindwardSimulation::OpenRetraining()
+{
+	FText Reason;
+	if (!CanOpenRetraining(Reason) || !TrySpend(RetrainingOpenCost, TEXT("RetrainingOpened"), LOCTEXT("LedgerRetrainingOpened", "Retraining centre opened")))
+	{
+		UE_LOG(LogTemp, Display, TEXT("Windward retraining, month %d | not opened: %s"), CurrentLedger.Month, *Reason.ToString());
+		return false;
+	}
+	bRetrainingOpen = true;
+	UE_LOG(LogTemp, Display, TEXT("Windward retraining, month %d | centre opened"), CurrentLedger.Month);
+	return true;
+}
+
+void AWindwardSimulation::StepRetraining()
+{
+	if (!bRetrainingOpen)
+	{
+		return;
+	}
+	Retrained = FMath::Min(RetrainedMax, Retrained + RetrainedPerMonth);
+	if (Retrained >= RetrainedMax)
+	{
+		bRetrainingOpen = false;
+		Say(TEXT("Technician"), *FString::Printf(TEXT("All %d of us have finished retraining, so the centre has closed. Now we need the jobs."), Retrained), NAME_None);
+	}
+}
+
 // ============================================================ Simulation: hour
 
 void AWindwardSimulation::StepHour()
@@ -1163,7 +1218,8 @@ void AWindwardSimulation::StepMonth()
 	const int32 MarketIncome = Metrics.Market != EWindwardMarketState::Empty ? HomesInMarketRing * MarketIncomePerHomeInRing : 0;
 	Income += MarketIncome;
 	const int32 LoanPaid = StepLoan();
-	Costs += LoanPaid + Dividend;
+	const int32 RetrainingCost = bRetrainingOpen ? RetrainingMonthlyCost : 0;
+	Costs += LoanPaid + Dividend + RetrainingCost;
 	Metrics.LastMonthNet = FMath::RoundToInt(Income - Costs);
 
 	// Each line is rounded on its own, so the largest one takes any difference from the rounded net.
@@ -1176,6 +1232,7 @@ void AWindwardSimulation::StepMonth()
 		{ TEXT("Upkeep"), LOCTEXT("LedgerUpkeep", "Upkeep"), -FMath::RoundToInt(Upkeep), false },
 		{ TEXT("LoanPayment"), LOCTEXT("LedgerLoanPayment", "Loan payment"), -LoanPaid, false },
 		{ TEXT("Dividend"), LOCTEXT("LedgerDividend", "Dividends on community shares"), -FMath::RoundToInt(Dividend), false },
+		{ TEXT("Retraining"), LOCTEXT("LedgerRetraining", "Retraining centre"), -RetrainingCost, false },
 	};
 	int32 LineSum = 0;
 	FWindwardLedgerLine* Largest = &MonthLines[0];
@@ -1227,6 +1284,8 @@ void AWindwardSimulation::StepMonth()
 	LastMonthReport.Happiness = Metrics.Happiness;
 	LastMonthReport.Workers = Metrics.Workers;
 	LastMonthReport.Employed = Metrics.Employed;
+	LastMonthReport.Jobs = Metrics.Jobs;
+	LastMonthReport.Retrained = Retrained;
 	LastMonthReport.People = Metrics.Population;
 	LastMonthReport.BlackoutHours = MonthBlackoutHours;
 	LastMonthReport.LoanOwed = static_cast<float>(LoanOwed);
@@ -1284,6 +1343,7 @@ void AWindwardSimulation::StepMonth()
 	}
 
 	GrowZones();
+	StepRetraining();
 
 	// ----- Reset the month -----
 	MonthDemandKWh = MonthUsedKWh = MonthCleanKWh = MonthCoalKWh = MonthCoalCO2 = MonthSoldKWh = MonthSales = 0.0f;
@@ -1518,7 +1578,11 @@ void AWindwardSimulation::RecalculateEnvironment()
 	}
 
 	float HappySum = 0.0f;
-	int32 Homes = 0, Population = 0, Jobs = 0;
+	int32 Homes = 0, Population = 0;
+	FWindwardJobs Jobs;
+	/** Everyone the coal plant employs at full strength, also after it closed. */
+	int32 CoalPlantStaff = 0;
+	float CleanJobsMW = 0.0f;
 	HomesInMarketRing = 0;
 	// Town-wide links between the goals (read from last month so they don't feed back within a month).
 	const int32 UnemploymentHit = -FMath::RoundToInt(FMath::Max(0.0f, JobsTarget - Metrics.JobsPercent) * UnemploymentHappinessFactor);
@@ -1528,11 +1592,15 @@ void AWindwardSimulation::RecalculateEnvironment()
 	for (FWindwardBuilding& B : Buildings)
 	{
 		const UWindwardBuildingData* D = B.Data;
+		CoalPlantStaff += D->Role == EWindwardRole::CoalPlant ? D->Jobs : 0;
 		if (!B.IsBuilt())
 		{
 			B.HappinessFactors.Reset();
+			// Nobody builds yet while residents are still raising money.
+			Jobs.Construction += B.RaisingHoursLeft > 0 ? 0 : ConstructionJobsPerProject;
 			continue;
 		}
+		CleanJobsMW += CleanJobsBuildings.Contains(D->GetFName()) ? D->MaxOutputKW / 1000.0f : 0.0f;
 		if (D->Role == EWindwardRole::Home)
 		{
 			B.HappinessFactors.Reset();
@@ -1575,21 +1643,34 @@ void AWindwardSimulation::RecalculateEnvironment()
 			Population += D->Residents;
 			HomesInMarketRing += MarketRing.Get(I) > 0 ? 1 : 0;
 		}
-		else if (D->Role == EWindwardRole::Industry || (D->Role == EWindwardRole::CoalPlant && B.bOpen))
+		else if (D->Role == EWindwardRole::Industry)
 		{
-			Jobs += D->Jobs;
+			Jobs.Industry += D->Jobs;
+		}
+		else if (D->Role == EWindwardRole::CoalPlant)
+		{
+			Jobs.Fossil += B.bOpen ? D->Jobs : 0;
+		}
+		else if (D->Role == EWindwardRole::Service)
+		{
+			Jobs.Services += TownServiceJobs;
 		}
 		else if (D->Role == EWindwardRole::Market)
 		{
-			Jobs += Metrics.Market == EWindwardMarketState::Busy ? D->Jobs : Metrics.Market == EWindwardMarketState::PartlyOpen ? D->Jobs / 3 : 0;
+			Jobs.Services += Metrics.Market == EWindwardMarketState::Busy ? D->Jobs : Metrics.Market == EWindwardMarketState::PartlyOpen ? D->Jobs / 3 : 0;
 		}
 	}
 
 	Metrics.Happiness = Homes > 0 ? HappySum / Homes : static_cast<float>(BaseHappiness);
 	Metrics.Population = Population;
 	Metrics.Workers = Population / 2;
-	Metrics.JobsAvailable = Jobs;
-	Metrics.Employed = FMath::Min(Metrics.Workers, Jobs);
+	Jobs.CleanOperations = FMath::RoundToInt(CleanJobsMW * CleanJobsPerMW);
+	Metrics.Jobs = Jobs;
+	Metrics.JobsAvailable = Jobs.Total();
+	// Coal workers only take other work once they are retrained.
+	const int32 CoalWorkers = FMath::Min(CoalPlantStaff, Metrics.Workers);
+	const int32 AtPlant = FMath::Min(Jobs.Fossil, CoalWorkers);
+	Metrics.Employed = AtPlant + FMath::Min(Jobs.Other(), Metrics.Workers - CoalWorkers + FMath::Min(Retrained, CoalWorkers - AtPlant));
 	Metrics.JobsPercent = Metrics.Workers > 0 ? 100.0f * Metrics.Employed / Metrics.Workers : 100.0f;
 	bEnvironmentDirty = false;
 }
@@ -3936,6 +4017,8 @@ void AWindwardSimulation::UpdateConstruction()
 		{
 			// Building starts once residents have raised their part.
 			--B.RaisingHoursLeft;
+			// The construction jobs start with the building.
+			bEnvironmentDirty |= B.RaisingHoursLeft == 0;
 			continue;
 		}
 		// Count whole hours, so rounding errors cannot add an extra hour to a long build.
