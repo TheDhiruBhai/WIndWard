@@ -297,6 +297,7 @@ void AWindwardHUD::DrawHUD()
 		DrawWindDial(S);
 	}
 	DrawConstruction(S);
+	DrawDistrictNames(S);
 	DrawOverlayPanel(S);
 	DrawMilestonePanel(S);
 	DrawInspectPanel(S);
@@ -1032,7 +1033,8 @@ void AWindwardHUD::DrawOverlayPanel(float S)
 	UFont* Small = GEngine->GetSmallFont();
 	struct FView { const TCHAR* Name; EWindwardOverlay Mode; };
 	const FView Views[] = { { TEXT("Off"), EWindwardOverlay::None }, { TEXT("Pollution"), EWindwardOverlay::Pollution },
-		{ TEXT("Noise"), EWindwardOverlay::Noise }, { TEXT("Power"), EWindwardOverlay::Power }, { TEXT("Happiness"), EWindwardOverlay::Happiness } };
+		{ TEXT("Noise"), EWindwardOverlay::Noise }, { TEXT("Power"), EWindwardOverlay::Power }, { TEXT("Happiness"), EWindwardOverlay::Happiness },
+		{ TEXT("Districts"), EWindwardOverlay::Districts } };
 
 	const EWindwardOverlay Current = Simulation->GetOverlay();
 	TArray<TPair<FString, FLinearColor>> Legend;
@@ -1052,6 +1054,12 @@ void AWindwardHUD::DrawOverlayPanel(float S)
 	case EWindwardOverlay::Happiness:
 		Legend = { { TEXT("Happy"), FLinearColor(0.15f, 0.8f, 0.25f) }, { TEXT("Getting by"), FLinearColor(0.95f, 0.8f, 0.1f) },
 			{ TEXT("Unhappy"), FLinearColor(0.9f, 0.1f, 0.08f) }, { TEXT("Empty"), FLinearColor(0.12f, 0.12f, 0.12f) } };
+		break;
+	case EWindwardOverlay::Districts:
+		for (const FWindwardDistrictArea& D : Simulation->Districts)
+		{
+			Legend.Emplace(D.Name.ToString(), D.Color);
+		}
 		break;
 	default:
 		break;
@@ -1084,6 +1092,46 @@ void AWindwardHUD::DrawOverlayPanel(float S)
 		}
 	}
 	OverlayPanelBottom = Y + 14.0f * S;
+}
+
+void AWindwardHUD::DrawDistrictNames(float S)
+{
+	if (!GridManager || !PlayerOwner || Simulation->GetOverlay() != EWindwardOverlay::Districts)
+	{
+		return;
+	}
+	// The middle of the cells each district really has: they can overlap and reach past the map.
+	const int32 Num = Simulation->Districts.Num();
+	TArray<FVector> Sum;
+	TArray<int32> Cells;
+	Sum.Init(FVector::ZeroVector, Num);
+	Cells.Init(0, Num);
+	for (int32 Y = 0; Y < GridManager->GridSizeY; ++Y)
+	{
+		for (int32 X = 0; X < GridManager->GridSizeX; ++X)
+		{
+			const int32 District = Simulation->GetDistrictAt(FIntPoint(X, Y));
+			if (District != INDEX_NONE)
+			{
+				Sum[District] += GridManager->GridToWorld(FIntPoint(X, Y));
+				++Cells[District];
+			}
+		}
+	}
+	UFont* Small = GEngine->GetSmallFont();
+	for (int32 i = 0; i < Num; ++i)
+	{
+		FVector2D P;
+		if (Cells[i] == 0 || !PlayerOwner->ProjectWorldLocationToScreen(Sum[i] / Cells[i], P))
+		{
+			continue;
+		}
+		const FString Name = Simulation->Districts[i].Name.ToString();
+		float TW = 0.0f, TH = 0.0f;
+		GetTextSize(Name, TW, TH, Small, 1.5f * S);
+		DrawRect(PanelColor, P.X - TW * 0.5f - 10.0f * S, P.Y - 5.0f * S, TW + 20.0f * S, TH + 10.0f * S);
+		DrawLabel(Name, P.X, P.Y, ColText, Small, 1.5f * S, true);
+	}
 }
 
 void AWindwardHUD::DrawGoalsPanel(float S)
@@ -1176,11 +1224,21 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	const FWindwardLedger Current = Simulation->GetCurrentLedger();
 	UFont* Small = GEngine->GetSmallFont();
 
-	struct FRow { FString Label; FString Value; FLinearColor Color; };
+	struct FRow { FString Label; FString Value; FLinearColor Color; FLinearColor LabelColor = ColText; };
 	/** Blocked = why the button can't be used now (empty = it can). Shown under the buttons. */
 	struct FAction { FString Label; TFunction<void()> OnClick; bool bActive = false; FString Blocked; };
-	/** To add a feature to this panel, add a section, or add rows and buttons to one below. A section's buttons share one line. */
+	/** To add a feature to this panel, add a section to a tab, or add rows and buttons to one below. A section's buttons share one line. */
 	struct FSection { FString Title; FString EmptyText; TArray<FRow> Rows; TArray<FAction> Actions; };
+	/** Each tab has a left and a right column. To add a tab, add it to Tabs below; the tab buttons share the width. */
+	struct FTab { FString Name; TArray<FSection> Columns[2]; };
+	TArray<FTab> Tabs;
+	Tabs.SetNum(3);
+	FTab& MoneyTab = Tabs[0];
+	FTab& FundingTab = Tabs[1];
+	FTab& DistrictTab = Tabs[2];
+	MoneyTab.Name = TEXT("Money");
+	FundingTab.Name = TEXT("Funding");
+	DistrictTab.Name = TEXT("Districts");
 
 	auto Coins = [](int32 Amount) { return (Amount > 0 ? TEXT("+") : TEXT("")) + Thousands(Amount); };
 	auto LedgerRow = [&Coins](const FString& Label, int32 Amount) { return FRow{ Label, Coins(Amount), Amount >= 0 ? ColGood : ColBad }; };
@@ -1213,13 +1271,11 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 		OneOffs.Rows.Add(LedgerRow(TEXT("Together"), OneOffSum));
 	}
 
-	/** Left: the money ledger. Right: decisions. */
-	TArray<FSection> Columns[2];
 	if (Last.Month > 0)
 	{
-		Columns[0] = { Income, Costs, Total };
+		MoneyTab.Columns[0] = { Income, Costs, Total };
 	}
-	Columns[0].Add(OneOffs);
+	MoneyTab.Columns[0].Add(OneOffs);
 
 	FSection Price{ TEXT("POWER PRICE, COINS PER MWH") };
 	Price.Rows.Add({ TEXT("Sold last month"),
@@ -1238,7 +1294,7 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	AddPrice(TEXT("Cheap"), EWindwardTariff::Cheap);
 	AddPrice(TEXT("Fair"), EWindwardTariff::Fair);
 	AddPrice(TEXT("Full cost"), EWindwardTariff::FullCost);
-	Columns[1].Add(Price);
+	MoneyTab.Columns[1].Add(Price);
 
 	FSection Loan{ FString::Printf(TEXT("GREEN LOAN, %s%% A YEAR"), *FString::SanitizeFloat(FMath::RoundToFloat(Sim->LoanInterestPerYear * 1000.0f) / 10.0f, 0)) };
 	Loan.Rows.Add({ TEXT("Owed"), Thousands(FMath::RoundToInt(Sim->GetLoanOwed())), ColText });
@@ -1252,7 +1308,7 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 		Sim->CanRepayLoan(Step, Why);
 		Loan.Actions.Add({ FString::Printf(TEXT("Repay %d"), RepayCost > 0 ? RepayCost : Step), [Sim, Step]() { Sim->RepayLoan(Step); }, false, Why.ToString() });
 	}
-	Columns[1].Add(Loan);
+	FundingTab.Columns[0].Add(Loan);
 
 	FSection Grant{ FString::Printf(TEXT("CLEAN ISLANDS GRANT, %d COINS"), Sim->GrantAmount) };
 	const EWindwardGrantStatus GrantStatus = Sim->GetGrantStatus();
@@ -1281,6 +1337,15 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 		Grant.Rows.Add({ TEXT("Promise"), FString::Printf(TEXT("Pick one, pay back %d if missed"), Sim->GrantClawback), ColText });
 		Grant.Rows.Add({ TEXT("Deadline"), FString::Printf(TEXT("%d months, or the end of the term"), Sim->GrantDeadlineMonths), ColText });
 	}
+	if (!bGrantTaken)
+	{
+		auto NeedRow = [&Grant](const TCHAR* Label, float Now, float Needed)
+		{
+			Grant.Rows.Add({ Label, FString::Printf(TEXT("%d of %d"), FMath::FloorToInt(Now), FMath::CeilToInt(Needed)), Now >= Needed ? ColGood : ColWarn });
+		};
+		NeedRow(TEXT("Average Support"), Sim->GetAverageSupport(), Sim->GrantMinSupport);
+		NeedRow(TEXT("Average Awareness"), Sim->GetAverageAwareness(), Sim->GrantMinAwareness);
+	}
 	auto AddPromise = [&Grant, Sim, bGrantTaken](const FString& Name, EWindwardGrantPromise P)
 	{
 		FText Why;
@@ -1289,7 +1354,37 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	};
 	AddPromise(CleanName, EWindwardGrantPromise::CleanPower);
 	AddPromise(CoalName, EWindwardGrantPromise::CoalClosed);
-	Columns[1].Add(Grant);
+	FundingTab.Columns[1].Add(Grant);
+
+	const TArray<FWindwardDistrict>& States = Sim->GetDistrictStates();
+	for (int32 i = 0; i < States.Num(); ++i)
+	{
+		const FWindwardDistrict& D = States[i];
+		FSection Sec{ Sim->Districts[i].Name.ToString().ToUpper() };
+		Sec.Rows.Add({ TEXT("People"), Thousands(D.People), ColText });
+		Sec.Rows.Add({ TEXT("Support"), FString::FromInt(FMath::FloorToInt(D.Support)), Grade(D.Support, Sim->SharesMinSupport) });
+		Sec.Rows.Add({ TEXT("Awareness"), FString::FromInt(FMath::FloorToInt(D.Awareness)), Grade(D.Awareness, Sim->GrantMinAwareness) });
+		Sec.Rows.Add({ TEXT("Main concern"), D.LastMeetingMonth > 0 ? FString::Printf(TEXT("%s (%s)"), *D.MainConcern.ToString(), *MonthLabel(D.LastMeetingMonth))
+			: FString(TEXT("Hold a meeting to hear it")), D.LastMeetingMonth > 0 ? ColWarn : ColMuted });
+		for (const FWindwardSupportReason& R : D.Reasons)
+		{
+			Sec.Rows.Add({ FString::Printf(TEXT("   %s, %s"), *R.Reason.ToString(), *MonthLabel(R.Month)), FString::Printf(TEXT("%+.0f"), R.Change),
+				R.Change >= 0.0f ? ColGood : ColBad, ColMuted });
+		}
+		if (D.Reasons.Num() == 0)
+		{
+			Sec.Rows.Add({ TEXT("   No support changes yet"), FString(), ColMuted, ColMuted });
+		}
+		FText Why;
+		Sim->CanHoldMeeting(i, Why);
+		Sec.Actions.Add({ FString::Printf(TEXT("Public meeting  %d"), Sim->MeetingCost), [Sim, i]() { Sim->HoldMeeting(i); }, false, Why.ToString() });
+		Sim->CanRunCampaign(i, Why);
+		Sec.Actions.Add({ FString::Printf(TEXT("Campaign  %d"), Sim->CampaignCost), [Sim, i]() { Sim->RunCampaign(i); }, false, Why.ToString() });
+		DistrictTab.Columns[i % 2].Add(Sec);
+	}
+
+	TownHallTab = FMath::Clamp(TownHallTab, 0, Tabs.Num() - 1);
+	const TArray<FSection>(&Columns)[2] = Tabs[TownHallTab].Columns;
 
 	/** One line for each blocked button, or a single line if every button has the same reason. */
 	auto BlockedLines = [](const FSection& Sec)
@@ -1315,16 +1410,21 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	const float ColW = 388.0f * S;
 	const float PW = 2.0f * ColW + ColGap + 2.0f * Pad;
 	float ColumnsH = 0.0f;
-	for (const TArray<FSection>& Column : Columns)
+	// As tall as the tallest tab, so the tab buttons stay in place when you switch.
+	for (const FTab& Tab : Tabs)
 	{
-		float H = 0.0f;
-		for (const FSection& Sec : Column)
+		for (const TArray<FSection>& Column : Tab.Columns)
 		{
-			H += HeadH + FMath::Max(1, Sec.Rows.Num()) * RowH + (Sec.Actions.Num() > 0 ? BtnH + 4.0f * S : 0.0f) + BlockedLines(Sec).Num() * RowH + SecGap;
+			float H = 0.0f;
+			for (const FSection& Sec : Column)
+			{
+				H += HeadH + FMath::Max(1, Sec.Rows.Num()) * RowH + (Sec.Actions.Num() > 0 ? BtnH + 4.0f * S : 0.0f) + BlockedLines(Sec).Num() * RowH + SecGap;
+			}
+			ColumnsH = FMath::Max(ColumnsH, H);
 		}
-		ColumnsH = FMath::Max(ColumnsH, H);
 	}
-	const float PH = 76.0f * S + Pad + ColumnsH;
+	const float TabH = 30.0f * S;
+	const float PH = 76.0f * S + TabH + 12.0f * S + Pad + ColumnsH;
 	const float PX = (Canvas->SizeX - PW) * 0.5f, PY = FMath::Max(80.0f * S, (Canvas->SizeY - PH) * 0.42f);
 	DrawPanel(PX, PY, PW, PH, FLinearColor(PanelColor.R, PanelColor.G, PanelColor.B, 0.95f));
 	DrawLabel(TEXT("TOWN HALL"), PX + Pad, PY + 14.0f * S, ColText, Small, 1.4f * S);
@@ -1333,11 +1433,26 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	DrawLabel(Last.Month > 0 ? FString::Printf(TEXT("Last month: %s"), *MonthLabel(Last.Month)) : FString(TEXT("The first month has not finished yet.")),
 		PX + Pad, PY + 44.0f * S, ColMuted, Small, S);
 
+	{
+		const float TabGap = 6.0f * S;
+		// Wide enough to read, narrower when there are many tabs.
+		const float TabW = FMath::Min(150.0f * S, (PW - 2.0f * Pad - (Tabs.Num() - 1) * TabGap) / Tabs.Num());
+		float TX = PX + Pad;
+		for (int32 i = 0; i < Tabs.Num(); ++i)
+		{
+			const bool bOpen = i == TownHallTab;
+			DrawRect(bOpen ? AccentColor * FLinearColor(1, 1, 1, 0.9f) : FLinearColor(1, 1, 1, 0.06f), TX, PY + 70.0f * S, TabW, TabH);
+			DrawLabel(Tabs[i].Name, TX + TabW * 0.5f, PY + 70.0f * S + TabH * 0.5f - 8.0f * S, bOpen ? FLinearColor(0.03f, 0.08f, 0.09f, 1.0f) : ColText, Small, S, true);
+			AddButton(TX, PY + 70.0f * S, TabW, TabH, [this, i]() { TownHallTab = i; });
+			TX += TabW + TabGap;
+		}
+	}
+
 	float X = PX + Pad;
 	for (const TArray<FSection>& Column : Columns)
 	{
 		const float Right = X + ColW;
-		float Y = PY + 72.0f * S;
+		float Y = PY + 72.0f * S + TabH + 12.0f * S;
 		for (const FSection& Sec : Column)
 		{
 			DrawLabel(Sec.Title, X, Y, AccentColor, Small, 0.9f * S);
@@ -1352,7 +1467,7 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 			{
 				float TW = 0.0f, TH = 0.0f;
 				GetTextSize(Row.Value, TW, TH, Small, S);
-				DrawLabel(Row.Label, X, Y, ColText, Small, S);
+				DrawLabel(Row.Label, X, Y, Row.LabelColor, Small, S);
 				DrawLabel(Row.Value, Right - TW, Y, Row.Color, Small, S);
 				Y += RowH;
 			}

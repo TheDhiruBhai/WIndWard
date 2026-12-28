@@ -48,6 +48,22 @@ AWindwardSimulation::AWindwardSimulation()
 	RootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
 	Citizens = CreateDefaultSubobject<UWindwardCitizensComponent>(TEXT("Citizens"));
 
+	// The north strip comes first, so the other three only get the cells below it.
+	auto AddDistrict = [this](const FText& Name, FIntPoint MinCell, FIntPoint MaxCell, float Support, const FLinearColor& Color)
+	{
+		FWindwardDistrictArea& D = Districts.AddDefaulted_GetRef();
+		D.Name = Name;
+		D.MinCell = MinCell;
+		D.MaxCell = MaxCell;
+		D.StartSupport = Support;
+		D.Color = Color;
+	};
+	constexpr int32 Far = 9999;
+	AddDistrict(LOCTEXT("NorthRidge", "North Ridge"), FIntPoint(0, 0), FIntPoint(Far, 7), 40.0f, FLinearColor(0.10f, 0.35f, 0.20f));
+	AddDistrict(LOCTEXT("HillsideSuburbs", "Hillside Suburbs"), FIntPoint(0, 0), FIntPoint(13, Far), 55.0f, FLinearColor(0.50f, 0.38f, 0.08f));
+	AddDistrict(LOCTEXT("HarbourOldTown", "Harbour Old Town"), FIntPoint(14, 0), FIntPoint(20, Far), 50.0f, FLinearColor(0.08f, 0.28f, 0.50f));
+	AddDistrict(LOCTEXT("IndustrialQuarter", "Industrial Quarter"), FIntPoint(21, 0), FIntPoint(Far, Far), 45.0f, FLinearColor(0.45f, 0.14f, 0.10f));
+
 #if WITH_EDITORONLY_DATA
 	// The simulation runs the whole city, so World Partition must never stream it out.
 	bIsSpatiallyLoaded = false;
@@ -208,6 +224,13 @@ void AWindwardSimulation::StartNewGame()
 	GrantStatus = EWindwardGrantStatus::NotTaken;
 	GrantPromise = EWindwardGrantPromise::CleanPower;
 	GrantDeadlineMonth = 0;
+	DistrictStates.Reset();
+	for (const FWindwardDistrictArea& Area : Districts)
+	{
+		FWindwardDistrict& D = DistrictStates.AddDefaulted_GetRef();
+		D.Support = FMath::Clamp(Area.StartSupport, 0.0f, 100.0f);
+		D.Awareness = FMath::Clamp(StartAwareness, 0.0f, 100.0f);
+	}
 	bRetrainingOpen = false;
 	Retrained = 0;
 	MonthDemandKWh = 0.0f;
@@ -444,10 +467,10 @@ bool AWindwardSimulation::CanPayAs(const UWindwardBuildingData* Data, EWindwardO
 		OutReason = LOCTEXT("PayTownOnly", "Only the town can build this.");
 		return false;
 	}
-	if (ForOwner == EWindwardOwner::Community && GetPublicBacking() <= SharesMinBacking)
+	if (ForOwner == EWindwardOwner::Community
+		&& !DistrictStates.ContainsByPredicate([this](const FWindwardDistrict& D) { return D.Support > SharesMinSupport; }))
 	{
-		OutReason = FText::Format(LOCTEXT("PayBacking", "Needs public backing above {0} (now {1})."),
-			FMath::FloorToInt(SharesMinBacking), FMath::FloorToInt(GetPublicBacking()));
+		OutReason = FText::Format(LOCTEXT("PayNoSupport", "No district has Support above {0}."), FMath::FloorToInt(SharesMinSupport));
 		return false;
 	}
 	const int32 TownCost = GetBuildCost(Data, ForOwner);
@@ -465,15 +488,6 @@ int32 AWindwardSimulation::GetRaisingMonthsLeft(const FWindwardBuilding& Buildin
 	return FMath::DivideAndRoundUp(Building.RaisingHoursLeft, HoursPerMonth());
 }
 
-void AWindwardSimulation::AddSupport(FIntPoint Cell, int32 Amount, const FText& Reason)
-{
-	UE_LOG(LogTemp, Display, TEXT("Windward support, month %d | %+d at (%d,%d): %s"), CurrentLedger.Month, Amount, Cell.X, Cell.Y, *Reason.ToString());
-}
-
-void AWindwardSimulation::AddTownSupport(int32 Amount, const FText& Reason)
-{
-	UE_LOG(LogTemp, Display, TEXT("Windward support, month %d | %+d for the whole town: %s"), CurrentLedger.Month, Amount, *Reason.ToString());
-}
 
 bool AWindwardSimulation::CanPlaceBuilding(UWindwardBuildingData* Data, FIntPoint Origin, bool bRotated, FText& OutReason, bool bIgnoreCost, EWindwardOwner ForOwner) const
 {
@@ -520,9 +534,28 @@ bool AWindwardSimulation::CanPlaceBuilding(UWindwardBuildingData* Data, FIntPoin
 		OutReason = LOCTEXT("NoRoad", "Front edge must touch a road.");
 		return false;
 	}
-	if (!bIgnoreCost && !CanPayAs(Data, ForOwner, OutReason))
+	if (!bIgnoreCost)
 	{
-		return false;
+		if (!CanPayAs(Data, ForOwner, OutReason))
+		{
+			return false;
+		}
+		if (ForOwner == EWindwardOwner::Community)
+		{
+			// Same cell as AddSupport uses, for a building on the border of two districts.
+			const int32 District = GetDistrictAt(Origin);
+			if (!DistrictStates.IsValidIndex(District))
+			{
+				OutReason = LOCTEXT("PayNoDistrict", "Community shares need a district.");
+				return false;
+			}
+			if (DistrictStates[District].Support <= SharesMinSupport)
+			{
+				OutReason = FText::Format(LOCTEXT("PaySupport", "{0} needs Support above {1} (now {2})."),
+					Districts[District].Name, FMath::FloorToInt(SharesMinSupport), FMath::FloorToInt(DistrictStates[District].Support));
+				return false;
+			}
+		}
 	}
 
 	OutReason = FText::GetEmpty();
@@ -956,6 +989,7 @@ bool AWindwardSimulation::SetCoalStage(int32 BuildingId, EWindwardCoalStage NewS
 		B->CoalStage = NewStage;
 		B->BuildHours = static_cast<float>(RepurposeMonths * HoursPerMonth());
 		B->BuildProgress = RepurposeMonths > 0 ? 0.0f : 1.0f;
+		CO2Committed += RepurposeCO2Tonnes;
 		break;
 	default:
 		break;
@@ -1078,6 +1112,245 @@ void AWindwardSimulation::StepRetraining()
 		bRetrainingOpen = false;
 		Say(TEXT("Technician"), *FString::Printf(TEXT("All %d of us have finished retraining, so the centre has closed. Now we need the jobs."), Retrained), NAME_None);
 	}
+}
+
+// ============================================================ Districts
+
+int32 AWindwardSimulation::GetDistrictAt(FIntPoint Cell) const
+{
+	return Districts.IndexOfByPredicate([&Cell](const FWindwardDistrictArea& D) { return D.Contains(Cell); });
+}
+
+float AWindwardSimulation::AverageOverPeople(float FWindwardDistrict::* Value) const
+{
+	float Sum = 0.0f, PlainSum = 0.0f;
+	int32 People = 0;
+	for (const FWindwardDistrict& D : DistrictStates)
+	{
+		Sum += D.*Value * D.People;
+		PlainSum += D.*Value;
+		People += D.People;
+	}
+	// Nobody left in town: every district counts the same.
+	return People > 0 ? Sum / People : DistrictStates.Num() > 0 ? PlainSum / DistrictStates.Num() : 0.0f;
+}
+
+float AWindwardSimulation::GetAverageSupport() const { return AverageOverPeople(&FWindwardDistrict::Support); }
+float AWindwardSimulation::GetAverageAwareness() const { return AverageOverPeople(&FWindwardDistrict::Awareness); }
+
+void AWindwardSimulation::AddSupport(FIntPoint Cell, int32 Amount, const FText& Reason)
+{
+	const int32 District = GetDistrictAt(Cell);
+	if (!DistrictStates.IsValidIndex(District))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("Windward support, month %d | no district at (%d,%d), so %+d is lost: %s"), CurrentLedger.Month, Cell.X, Cell.Y, Amount, *Reason.ToString());
+		return;
+	}
+	ChangeSupport(District, Amount, Reason);
+}
+
+void AWindwardSimulation::AddTownSupport(int32 Amount, const FText& Reason)
+{
+	for (int32 i = 0; i < DistrictStates.Num(); ++i)
+	{
+		ChangeSupport(i, Amount, Reason);
+	}
+}
+
+void AWindwardSimulation::ChangeSupport(int32 DistrictIndex, int32 Amount, const FText& Reason)
+{
+	FWindwardDistrict& D = DistrictStates[DistrictIndex];
+	const float Before = D.Support;
+	D.Support = FMath::Clamp(Before + Amount, 0.0f, 100.0f);
+	FWindwardSupportReason R;
+	R.Reason = Reason;
+	R.Change = D.Support - Before;
+	R.Month = CurrentLedger.Month;
+	D.Reasons.Insert(R, 0);
+	D.Reasons.SetNum(FMath::Min(D.Reasons.Num(), FMath::Max(0, DistrictReasonsKept)));
+	UE_LOG(LogTemp, Display, TEXT("Windward support, month %d | %s %.1f to %.1f: %s"), CurrentLedger.Month,
+		*Districts[DistrictIndex].Name.ToString(), Before, D.Support, *Reason.ToString());
+}
+
+TArray<AWindwardSimulation::FSupportFactor> AWindwardSimulation::GetSupportFactors(int32 DistrictIndex) const
+{
+	int32 Homes = 0, Poor = 0;
+	bool bCommunity = false, bDeveloper = false;
+	for (const FWindwardBuilding& B : Buildings)
+	{
+		if (!B.IsBuilt() || GetDistrictAt(B.Origin) != DistrictIndex)
+		{
+			continue;
+		}
+		if (B.Data->Role == EWindwardRole::Home && B.bLivedIn)
+		{
+			++Homes;
+			Poor += B.bEnergyPoor ? 1 : 0;
+		}
+		else if (B.Data->Role == EWindwardRole::Wind || B.Data->Role == EWindwardRole::Solar)
+		{
+			bCommunity |= B.Owner == EWindwardOwner::Community;
+			bDeveloper |= B.Owner == EWindwardOwner::Developer;
+		}
+	}
+	TArray<FSupportFactor> Factors;
+	if (Homes > 0 && 100.0f * Poor / Homes > SupportEnergyPoorAbovePercent)
+	{
+		Factors.Add({ LOCTEXT("HBills", "High energy bills"), -SupportEnergyPoorPenalty });
+	}
+	const float UnemployedOver = 100.0f - Metrics.JobsPercent - SupportUnemploymentAbovePercent;
+	if (UnemployedOver > 0.0f)
+	{
+		Factors.Add({ LOCTEXT("HJobs", "Too few jobs in town"), -UnemployedOver * SupportPerUnemployedPercent });
+	}
+	if (bCommunity)
+	{
+		Factors.Add({ LOCTEXT("SupportOwnPower", "Our own power plant"), SupportCommunityGenerator });
+	}
+	if (bDeveloper)
+	{
+		Factors.Add({ LOCTEXT("SupportDeveloperPower", "Developer's power plant"), SupportDeveloperGenerator });
+	}
+	return Factors;
+}
+
+FText AWindwardSimulation::FindMainConcern(int32 DistrictIndex) const
+{
+	// Add up by name, so bills and jobs count once although they lower both Happiness and Support.
+	TArray<FSupportFactor> Totals = GetSupportFactors(DistrictIndex);
+	const int32 Homes = DistrictStates[DistrictIndex].Homes;
+	for (const FWindwardBuilding& B : Buildings)
+	{
+		if (B.Data->Role != EWindwardRole::Home || !B.bLivedIn || !B.IsBuilt() || GetDistrictAt(B.Origin) != DistrictIndex)
+		{
+			continue;
+		}
+		for (const FWindwardHappinessFactor& F : B.HappinessFactors)
+		{
+			FSupportFactor* Total = Totals.FindByPredicate([&F](const FSupportFactor& T) { return T.Reason.EqualTo(F.Reason); });
+			if (!Total)
+			{
+				Total = &Totals.Add_GetRef({ F.Reason, 0.0f });
+			}
+			Total->Amount += static_cast<float>(F.Amount) / FMath::Max(1, Homes);
+		}
+	}
+	const FSupportFactor* Worst = nullptr;
+	for (const FSupportFactor& T : Totals)
+	{
+		if (T.Amount < 0.0f && (!Worst || T.Amount < Worst->Amount))
+		{
+			Worst = &T;
+		}
+	}
+	return Worst ? Worst->Reason : LOCTEXT("ConcernNone", "Nothing big");
+}
+
+void AWindwardSimulation::StepDistricts()
+{
+	// Happiness as counted for this month, before families move.
+	TArray<float> HappySum;
+	TArray<int32> Homes;
+	HappySum.SetNumZeroed(DistrictStates.Num());
+	Homes.SetNumZeroed(DistrictStates.Num());
+	for (const FWindwardBuilding& B : Buildings)
+	{
+		const int32 District = B.Data->Role == EWindwardRole::Home && B.bLivedIn && B.IsBuilt() ? GetDistrictAt(B.Origin) : INDEX_NONE;
+		if (DistrictStates.IsValidIndex(District))
+		{
+			HappySum[District] += B.Happiness;
+			++Homes[District];
+		}
+	}
+	FString Log;
+	for (int32 i = 0; i < DistrictStates.Num(); ++i)
+	{
+		float Target = Homes[i] > 0 ? HappySum[i] / Homes[i] : Metrics.Happiness;
+		FString Parts = FString::Printf(TEXT("happiness %.1f"), Target);
+		for (const FSupportFactor& F : GetSupportFactors(i))
+		{
+			Target += F.Amount;
+			Parts += FString::Printf(TEXT(", %s %+.1f"), *F.Reason.ToString(), F.Amount);
+		}
+		FWindwardDistrict& D = DistrictStates[i];
+		D.Support = FMath::Clamp(D.Support + (Target - D.Support) * SupportMovePart, 0.0f, 100.0f);
+		Log += FString::Printf(TEXT(" | %s: %d homes, Support %.2f to target %.1f (%s), Awareness %.0f"),
+			*Districts[i].Name.ToString(), Homes[i], D.Support, Target, *Parts, D.Awareness);
+	}
+	UE_LOG(LogTemp, Display, TEXT("Windward districts, month %d%s"), LedgerHistory.Num() > 0 ? LedgerHistory.Last().Month : 0, *Log);
+}
+
+bool AWindwardSimulation::CanActInDistrict(int32 DistrictIndex, int32 LastMonth, int32 Cost, FText& OutReason) const
+{
+	if (!DistrictStates.IsValidIndex(DistrictIndex))
+	{
+		OutReason = LOCTEXT("DistrictNone", "No such district.");
+		return false;
+	}
+	if (bGameOver)
+	{
+		OutReason = LOCTEXT("DistrictGameOver", "The game is over.");
+		return false;
+	}
+	const int32 MonthsLeft = LastMonth > 0 ? LastMonth + DistrictActionMonths - CurrentLedger.Month : 0;
+	if (MonthsLeft > 0)
+	{
+		OutReason = FText::Format(LOCTEXT("DistrictWait", "Once every {0} months ({1} to go)."), DistrictActionMonths, MonthsLeft);
+		return false;
+	}
+	if (Metrics.Money < Cost)
+	{
+		OutReason = LOCTEXT("DistrictNoMoney", "Not enough money.");
+		return false;
+	}
+	OutReason = FText::GetEmpty();
+	return true;
+}
+
+bool AWindwardSimulation::CanHoldMeeting(int32 DistrictIndex, FText& OutReason) const
+{
+	return CanActInDistrict(DistrictIndex, DistrictStates.IsValidIndex(DistrictIndex) ? DistrictStates[DistrictIndex].LastMeetingMonth : 0, MeetingCost, OutReason);
+}
+
+bool AWindwardSimulation::HoldMeeting(int32 DistrictIndex)
+{
+	FText Reason;
+	if (!CanHoldMeeting(DistrictIndex, Reason) || !TrySpend(MeetingCost, TEXT("PublicMeetings"), LOCTEXT("LedgerMeetings", "Public meetings")))
+	{
+		UE_LOG(LogTemp, Display, TEXT("Windward districts, month %d | no meeting in district %d: %s"), CurrentLedger.Month, DistrictIndex, *Reason.ToString());
+		return false;
+	}
+	if (bEnvironmentDirty)
+	{
+		// The main concern comes from the homes' happiness as it is now.
+		RecalculateEnvironment();
+	}
+	FWindwardDistrict& D = DistrictStates[DistrictIndex];
+	D.LastMeetingMonth = CurrentLedger.Month;
+	D.MainConcern = FindMainConcern(DistrictIndex);
+	ChangeSupport(DistrictIndex, MeetingSupport, LOCTEXT("SupportMeeting", "Public meeting"));
+	Say(TEXT("Public meeting"), *FString::Printf(TEXT("%s. Main concern: %s."), *Districts[DistrictIndex].Name.ToString(), *D.MainConcern.ToString()), NAME_None);
+	return true;
+}
+
+bool AWindwardSimulation::CanRunCampaign(int32 DistrictIndex, FText& OutReason) const
+{
+	return CanActInDistrict(DistrictIndex, DistrictStates.IsValidIndex(DistrictIndex) ? DistrictStates[DistrictIndex].LastCampaignMonth : 0, CampaignCost, OutReason);
+}
+
+bool AWindwardSimulation::RunCampaign(int32 DistrictIndex)
+{
+	FText Reason;
+	if (!CanRunCampaign(DistrictIndex, Reason) || !TrySpend(CampaignCost, TEXT("Campaigns"), LOCTEXT("LedgerCampaigns", "Information campaigns")))
+	{
+		UE_LOG(LogTemp, Display, TEXT("Windward districts, month %d | no campaign in district %d: %s"), CurrentLedger.Month, DistrictIndex, *Reason.ToString());
+		return false;
+	}
+	FWindwardDistrict& D = DistrictStates[DistrictIndex];
+	D.LastCampaignMonth = CurrentLedger.Month;
+	D.Awareness = FMath::Clamp(D.Awareness + CampaignAwareness, 0.0f, 100.0f);
+	UE_LOG(LogTemp, Display, TEXT("Windward districts, month %d | campaign in %s, Awareness %.0f"), CurrentLedger.Month, *Districts[DistrictIndex].Name.ToString(), D.Awareness);
+	return true;
 }
 
 // ============================================================ Simulation: hour
@@ -1370,6 +1643,12 @@ void AWindwardSimulation::StepMonth()
 			Costs += B.Data->Cost / UpkeepDivisor;
 			Upkeep += B.Data->Cost / UpkeepDivisor;
 		}
+		if (B.CoalStage == EWindwardCoalStage::Repurposed && B.IsBuilt())
+		{
+			// The battery on the old coal site is the town's.
+			Costs += RepurposeCost / UpkeepDivisor;
+			Upkeep += RepurposeCost / UpkeepDivisor;
+		}
 		// The clock already shows the new month, so a building finished in the month's last hour has not worked yet.
 		if (B.SharesRaised > 0 && B.IsBuilt() && B.FinishedAtHour < TotalHours)
 		{
@@ -1430,6 +1709,7 @@ void AWindwardSimulation::StepMonth()
 
 	// After the happiness above was counted: high bills lower it from the next month on.
 	CloseEnergyBills();
+	StepDistricts();
 
 	// ----- Month report -----
 	LastMonthReport.Month = static_cast<int32>(EndedMonthHour / HoursPerMonth()) + 1;
@@ -1452,6 +1732,8 @@ void AWindwardSimulation::StepMonth()
 	LastMonthReport.LoanOwed = static_cast<float>(LoanOwed);
 	LastMonthReport.EnergyPoorPercent = Metrics.EnergyPoorPercent;
 	LastMonthReport.AverageBillPercent = Metrics.AverageBillPercent;
+	LastMonthReport.Support = GetAverageSupport();
+	LastMonthReport.Awareness = GetAverageAwareness();
 
 	// ----- Market -----
 	const EWindwardMarketState NewMarket = Metrics.Happiness < MarketPartlyOpenAt ? EWindwardMarketState::Empty
@@ -1746,6 +2028,10 @@ void AWindwardSimulation::RecalculateEnvironment()
 	int32 CoalPlantStaff = 0;
 	float CleanJobsMW = 0.0f;
 	HomesInMarketRing = 0;
+	for (FWindwardDistrict& District : DistrictStates)
+	{
+		District.People = District.Homes = 0;
+	}
 	// Town-wide links between the goals (read from last month so they don't feed back within a month).
 	const int32 UnemploymentHit = -FMath::RoundToInt(FMath::Max(0.0f, JobsTarget - Metrics.JobsPercent) * UnemploymentHappinessFactor);
 	const int32 CleanPride = FMath::RoundToInt(CleanEnergyPrideBonus * FMath::Clamp(LastMonthCleanPercent / 100.0f, 0.0f, 1.0f));
@@ -1803,6 +2089,11 @@ void AWindwardSimulation::RecalculateEnvironment()
 			HappySum += B.Happiness;
 			++Homes;
 			Population += D->Residents;
+			if (const int32 District = GetDistrictAt(B.Origin); DistrictStates.IsValidIndex(District))
+			{
+				DistrictStates[District].People += D->Residents;
+				++DistrictStates[District].Homes;
+			}
 			HomesInMarketRing += MarketRing.Get(I) > 0 ? 1 : 0;
 		}
 		else if (D->Role == EWindwardRole::Industry)
@@ -2677,10 +2968,16 @@ bool AWindwardSimulation::CanApplyForGrant(EWindwardGrantPromise Promise, FText&
 		OutReason = FText::Format(LOCTEXT("GrantMoney", "Needs {0} coins in hand."), GrantMinMoney);
 		return false;
 	}
-	if (GetPublicBacking() < GrantMinBacking)
+	if (GetAverageSupport() < GrantMinSupport)
 	{
-		OutReason = FText::Format(LOCTEXT("GrantBacking", "Needs public backing of {0} (now {1})."),
-			FMath::CeilToInt(GrantMinBacking), FMath::FloorToInt(GetPublicBacking()));
+		OutReason = FText::Format(LOCTEXT("GrantSupport", "Needs average Support of {0} (now {1})."),
+			FMath::CeilToInt(GrantMinSupport), FMath::FloorToInt(GetAverageSupport()));
+		return false;
+	}
+	if (GetAverageAwareness() < GrantMinAwareness)
+	{
+		OutReason = FText::Format(LOCTEXT("GrantAwareness", "Needs average Awareness of {0} (now {1})."),
+			FMath::CeilToInt(GrantMinAwareness), FMath::FloorToInt(GetAverageAwareness()));
 		return false;
 	}
 	if (Promise == EWindwardGrantPromise::CoalClosed && !IsCoalClosedByTown()
@@ -3357,7 +3654,7 @@ void AWindwardSimulation::RebuildRoadGrid()
 	RoadGridEmptyISM->ClearInstances();
 	RoadGridHomesISM->ClearInstances();
 	RoadGridIndustryISM->ClearInstances();
-	if (!bRoadDrivenGrid || !bShowRoadGrid || Overlay == EWindwardOverlay::Pollution || Overlay == EWindwardOverlay::Noise)
+	if (!bRoadDrivenGrid || !bShowRoadGrid || Overlay == EWindwardOverlay::Pollution || Overlay == EWindwardOverlay::Noise || Overlay == EWindwardOverlay::Districts)
 	{
 		return;
 	}
@@ -4032,7 +4329,8 @@ void AWindwardSimulation::RefreshOverlay()
 	if (OverlayISMs.Num() == 0)
 	{
 		UStaticMesh* Plane = LoadObject<UStaticMesh>(nullptr, GPlanePath);
-		for (int32 i = 0; i < 5; ++i)
+		// The District view uses one mesh per district instead.
+		for (int32 i = 0; i < FMath::Max(5, Districts.Num()); ++i)
 		{
 			UInstancedStaticMeshComponent* ISM = NewObject<UInstancedStaticMeshComponent>(this, *FString::Printf(TEXT("Overlay%d"), i));
 			ISM->SetupAttachment(RootComponent);
@@ -4050,11 +4348,12 @@ void AWindwardSimulation::RefreshOverlay()
 	}
 	const bool bPollution = Overlay == EWindwardOverlay::Pollution;
 	const bool bNoise = Overlay == EWindwardOverlay::Noise;
+	const bool bDistricts = Overlay == EWindwardOverlay::Districts;
 	UMaterialInterface* Flat = LoadObject<UMaterialInterface>(nullptr, GSolidMaterialPath);
 	for (int32 i = 0; i < OverlayISMs.Num(); ++i)
 	{
 		OverlayISMs[i]->ClearInstances();
-		if ((bPollution || bNoise) && Flat)
+		if ((bPollution || bNoise || bDistricts) && Flat)
 		{
 			UMaterialInstanceDynamic* MID = Cast<UMaterialInstanceDynamic>(OverlayISMs[i]->GetMaterial(0));
 			if (!MID)
@@ -4063,17 +4362,39 @@ void AWindwardSimulation::RefreshOverlay()
 			}
 			if (MID)
 			{
-				MID->SetVectorParameterValue(TEXT("Color"), bPollution ? PollutionSteps[i] : NoiseSteps[i]);
+				MID->SetVectorParameterValue(TEXT("Color"), bDistricts ? (Districts.IsValidIndex(i) ? Districts[i].Color : FLinearColor::Black)
+					: i >= 5 ? FLinearColor::Black : bPollution ? PollutionSteps[i] : NoiseSteps[i]);
 			}
 		}
 	}
-	if (!bPollution && !bNoise)
+	if (!bPollution && !bNoise && !bDistricts)
 	{
 		return;
 	}
 
 	const float Tile = GridManager->TileSize;
 	const FVector Scale(Tile * 0.98f / 100.0f, Tile * 0.98f / 100.0f, 1.0f);
+	if (bDistricts)
+	{
+		TArray<TArray<FTransform>> Tiles;
+		Tiles.SetNum(OverlayISMs.Num());
+		for (int32 Y = 0; Y < Height; ++Y)
+		{
+			for (int32 X = 0; X < Width; ++X)
+			{
+				const int32 District = GetDistrictAt(FIntPoint(X, Y));
+				if (Tiles.IsValidIndex(District))
+				{
+					Tiles[District].Emplace(FRotator::ZeroRotator, GridManager->GridToWorld(FIntPoint(X, Y)) + FVector(0, 0, 4.0f), Scale);
+				}
+			}
+		}
+		for (int32 i = 0; i < Tiles.Num(); ++i)
+		{
+			OverlayISMs[i]->AddInstances(Tiles[i], false, true);
+		}
+		return;
+	}
 	auto AddCell = [&](const FIntPoint& C, float Value, float Full)
 	{
 		const int32 Step = FMath::Clamp(static_cast<int32>(Value / Full * 5.0f), 0, 4);

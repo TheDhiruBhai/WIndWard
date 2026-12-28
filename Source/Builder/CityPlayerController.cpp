@@ -882,7 +882,7 @@ void ACityPlayerController::CycleOverlay()
 {
 	if (Simulation)
 	{
-		const uint8 Next = (static_cast<uint8>(Simulation->GetOverlay()) + 1) % 5;
+		const uint8 Next = (static_cast<uint8>(Simulation->GetOverlay()) + 1) % (static_cast<uint8>(EWindwardOverlay::Districts) + 1);
 		Simulation->SetOverlay(static_cast<EWindwardOverlay>(Next));
 	}
 }
@@ -1143,7 +1143,10 @@ namespace
 {
 	enum class EEconAction : uint8
 	{
-		/** Put Building on the first free spot whose noise reaches no home, owned and paid for by Owner. */
+		/**
+		 * Put Building on the first free spot whose noise reaches no home, owned and paid for by Owner.
+		 * With community shares it first holds a public meeting there if that district's Support is too low.
+		 */
 		PlaceAwayFromHomes,
 		/** Change the power price to Tariff. */
 		SetTariff,
@@ -1154,7 +1157,9 @@ namespace
 		/** Move the coal plant on to CoalStage. */
 		SetCoalStage,
 		/** Open the retraining centre. */
-		OpenRetraining
+		OpenRetraining,
+		/** Run an information campaign in every district with homes. */
+		RunCampaigns
 	};
 
 	/** One scripted action, done at the start of Month (1 = the first month). With bRetry it is tried again every month until it works. */
@@ -1188,6 +1193,8 @@ namespace
 		const FEconStep DevTurbine{ .Month = 3, .Action = EEconAction::PlaceAwayFromHomes, .Building = TEXT("DA_CommunityWind"), .Owner = EWindwardOwner::Developer };
 		const FEconStep BorrowForShares{ .Month = 3, .Action = EEconAction::TakeLoan, .Amount = 1000 };
 		const FEconStep SharesTurbine{ .Month = 3, .Action = EEconAction::PlaceAwayFromHomes, .Building = TEXT("DA_CommunityWind"), .Owner = EWindwardOwner::Community, .bRetry = true };
+		// The grant needs more Awareness than the town starts with.
+		const FEconStep Campaigns{ .Month = 3, .Action = EEconAction::RunCampaigns };
 		const FEconStep Grant{ .Month = 6, .Action = EEconAction::ApplyForGrant, .Promise = EWindwardGrantPromise::CleanPower };
 		auto Coal = [](int32 Month, EWindwardCoalStage Stage) { return FEconStep{ .Month = Month, .Action = EEconAction::SetCoalStage, .bRetry = true, .CoalStage = Stage }; };
 		static const TArray<FEconPlan> Plans = {
@@ -1202,13 +1209,14 @@ namespace
 				{ 1, EEconAction::SetTariff, nullptr, EWindwardTariff::FullCost },
 			} },
 			{ TEXT("OneTurbine"), { Borrow, Turbine } },
-			{ TEXT("GrantMissed"), { Grant } },
-			{ TEXT("GrantKept"), { Borrow, Turbine, Grant } },
+			{ TEXT("GrantMissed"), { Campaigns, Grant } },
+			{ TEXT("GrantKept"), { Borrow, Turbine, Campaigns, Grant } },
 			{ TEXT("DevTurbine"), { DevTurbine } },
 			{ TEXT("SharesTurbine"), { BorrowForShares, SharesTurbine } },
 			{ TEXT("CloseCoal"), {
 				{ .Month = 3, .Action = EEconAction::TakeLoan, .Amount = 4000, .bRetry = true },
 				{ .Month = 3, .Action = EEconAction::PlaceAwayFromHomes, .Building = TEXT("DA_CommunityWind"), .bRetry = true },
+				Campaigns,
 				{ .Month = 6, .Action = EEconAction::ApplyForGrant, .Promise = EWindwardGrantPromise::CoalClosed, .bRetry = true },
 				{ .Month = 8, .Action = EEconAction::PlaceAwayFromHomes, .Building = TEXT("DA_Battery"), .bRetry = true },
 				Coal(8, EWindwardCoalStage::Announced),
@@ -1285,6 +1293,20 @@ namespace
 			LogFailure(FString::Printf(TEXT("no %s: %s"), bStage ? TEXT("coal stage") : TEXT("retraining"), *Why.ToString()));
 			return false;
 		}
+		if (Step.Action == EEconAction::RunCampaigns)
+		{
+			bool bAll = true;
+			for (int32 i = 0; i < Sim.GetDistrictStates().Num(); ++i)
+			{
+				FText Why;
+				if (Sim.GetDistrictStates()[i].Homes > 0 && !(Sim.CanRunCampaign(i, Why) && Sim.RunCampaign(i)))
+				{
+					LogFailure(FString::Printf(TEXT("no campaign in %s: %s"), *Sim.Districts[i].Name.ToString(), *Why.ToString()));
+					bAll = false;
+				}
+			}
+			return bAll;
+		}
 		const TObjectPtr<UWindwardBuildingData>* Found = BuildMenu.FindByPredicate(
 			[&Step](const TObjectPtr<UWindwardBuildingData>& D) { return D && D->GetName() == Step.Building; });
 		if (!Found)
@@ -1297,27 +1319,41 @@ namespace
 		switch (Step.Action)
 		{
 		case EEconAction::PlaceAwayFromHomes:
-			for (int32 Y = 0; Y < GridSize.Y; ++Y)
+		{
+			// The spot does not depend on money or Support, so every plan with this building uses the same one.
+			FIntPoint Spot(INDEX_NONE, INDEX_NONE);
+			for (int32 Y = 0; Y < GridSize.Y && Spot.X == INDEX_NONE; ++Y)
 			{
-				for (int32 X = 0; X < GridSize.X; ++X)
+				for (int32 X = 0; X < GridSize.X && Spot.X == INDEX_NONE; ++X)
 				{
 					const FIntPoint Cell(X, Y);
-					if (Sim.CanPlaceBuilding(Data, Cell, false, Reason, false, Step.Owner)
-						&& !IsHomeWithin(Sim, Cell, Data->Footprint, Data->NoiseRadius)
-						&& Sim.PlaceBuilding(Data, Cell, false, true, true, Step.Owner) != INDEX_NONE)
+					if (Sim.CanPlaceBuilding(Data, Cell, false, Reason, true, Step.Owner) && !IsHomeWithin(Sim, Cell, Data->Footprint, Data->NoiseRadius))
 					{
-						UE_LOG(LogTemp, Display, TEXT("WindwardEconTest: month %d, placed %s at (%d,%d)"), Month, Step.Building, X, Y);
-						return true;
+						Spot = Cell;
 					}
 				}
 			}
-			break;
-		default:
+			if (Spot.X == INDEX_NONE)
+			{
+				Reason = FText::FromString(TEXT("No free spot."));
+				break;
+			}
+			const int32 District = Sim.GetDistrictAt(Spot);
+			if (Step.Owner == EWindwardOwner::Community && Sim.GetDistrictStates().IsValidIndex(District)
+				&& Sim.GetDistrictStates()[District].Support <= Sim.SharesMinSupport)
+			{
+				Sim.HoldMeeting(District);
+			}
+			if (Sim.CanPlaceBuilding(Data, Spot, false, Reason, false, Step.Owner)
+				&& Sim.PlaceBuilding(Data, Spot, false, true, true, Step.Owner) != INDEX_NONE)
+			{
+				UE_LOG(LogTemp, Display, TEXT("WindwardEconTest: month %d, placed %s at (%d,%d)"), Month, Step.Building, Spot.X, Spot.Y);
+				return true;
+			}
 			break;
 		}
-		if (Sim.CanPayAs(Data, Step.Owner, Reason))
-		{
-			Reason = FText::FromString(TEXT("No free spot."));
+		default:
+			break;
 		}
 		LogFailure(FString::Printf(TEXT("could not place %s: %s"), Step.Building, *Reason.ToString()));
 		return false;
@@ -1357,7 +1393,7 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed)
 	Simulation->StartingMoney = NormalStartingMoney;
 
 	const FIntPoint GridSize(GridManager->GridSizeX, GridManager->GridSizeY);
-	FString Csv = TEXT("Month,Wind,Money,Net,CleanPercent,CO2Total,DemandMWh,CoalMWh,CleanMWh,Happiness,Workers,Employed,People,BlackoutHours,SoldMWh,LoanOwed,EnergyPoorPercent,AverageBillPercent,JobsFossil,JobsIndustry,JobsConstruction,JobsCleanOps,JobsServices,Retrained\n");
+	FString Csv = TEXT("Month,Wind,Money,Net,CleanPercent,CO2Total,DemandMWh,CoalMWh,CleanMWh,Happiness,Workers,Employed,People,BlackoutHours,SoldMWh,LoanOwed,EnergyPoorPercent,AverageBillPercent,JobsFossil,JobsIndustry,JobsConstruction,JobsCleanOps,JobsServices,Retrained,Support,Awareness\n");
 	FString LedgerCsv = TEXT("Month,Key,Amount,OneOff\n");
 	int32 Rows = 0;
 	TArray<FEconStep> StepsLeft = Found->Steps;
@@ -1387,9 +1423,9 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed)
 			break;
 		}
 		const FWindwardMonthReport R = Simulation->GetLastMonthReport();
-		Csv += FString::Printf(TEXT("%d,%s,%d,%d,%.1f,%.2f,%.2f,%.2f,%.2f,%.1f,%d,%d,%d,%d,%.2f,%.2f,%.1f,%.2f,%d,%d,%d,%d,%d,%d\n"), R.Month, EconWindName(R.Wind), R.Money, R.Net,
+		Csv += FString::Printf(TEXT("%d,%s,%d,%d,%.1f,%.2f,%.2f,%.2f,%.2f,%.1f,%d,%d,%d,%d,%.2f,%.2f,%.1f,%.2f,%d,%d,%d,%d,%d,%d,%.2f,%.2f\n"), R.Month, EconWindName(R.Wind), R.Money, R.Net,
 			R.CleanPercent, R.CO2TotalTonnes, R.DemandMWh, R.CoalMWh, R.CleanMWh, R.Happiness, R.Workers, R.Employed, R.People, R.BlackoutHours, R.SoldMWh, R.LoanOwed, R.EnergyPoorPercent, R.AverageBillPercent,
-			R.Jobs.Fossil, R.Jobs.Industry, R.Jobs.Construction, R.Jobs.CleanOperations, R.Jobs.Services, R.Retrained);
+			R.Jobs.Fossil, R.Jobs.Industry, R.Jobs.Construction, R.Jobs.CleanOperations, R.Jobs.Services, R.Retrained, R.Support, R.Awareness);
 		const FWindwardLedger Ledger = Simulation->GetLastLedger();
 		for (const FWindwardLedgerLine& L : Ledger.Lines)
 		{

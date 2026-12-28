@@ -25,7 +25,9 @@ enum class EWindwardOverlay : uint8
 	Pollution,
 	Noise,
 	Power,
-	Happiness
+	Happiness,
+	/** Keep last: CycleOverlay counts up to it. */
+	Districts
 };
 
 UENUM(BlueprintType)
@@ -376,6 +378,9 @@ struct FWindwardMonthReport
 	/** Same as in the metrics, for this month's bills. */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") float EnergyPoorPercent = 0.0f;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") float AverageBillPercent = 0.0f;
+	/** Averages over the districts, weighted by people. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") float Support = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") float Awareness = 0.0f;
 };
 
 /** One kind of income or cost in a month. */
@@ -425,6 +430,72 @@ struct FWindwardStartingBuilding
 	/** Homes only: untick for a run-down, empty house. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward")
 	bool bLivedIn = true;
+};
+
+/** A part of town with its own opinion: a block of cells. */
+USTRUCT(BlueprintType)
+struct FWindwardDistrictArea
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward")
+	FText Name;
+
+	/** Lowest cell in the district. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward")
+	FIntPoint MinCell = FIntPoint::ZeroValue;
+
+	/** Highest cell in the district (included). May be past the edge of the map. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward")
+	FIntPoint MaxCell = FIntPoint::ZeroValue;
+
+	/** Support at the start of the game. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward", meta = (ClampMin = "0", ClampMax = "100"))
+	float StartSupport = 50.0f;
+
+	/** Ground colour in the District view. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward")
+	FLinearColor Color = FLinearColor(0.3f, 0.3f, 0.3f);
+
+	bool Contains(const FIntPoint& Cell) const
+	{
+		return Cell.X >= MinCell.X && Cell.Y >= MinCell.Y && Cell.X <= MaxCell.X && Cell.Y <= MaxCell.Y;
+	}
+};
+
+/** Something that changed a district's Support at once. */
+USTRUCT(BlueprintType)
+struct FWindwardSupportReason
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Districts") FText Reason;
+	/** What it really changed, so less than asked for near 0 and 100. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Districts") float Change = 0.0f;
+	/** 1 = the first month of the game. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Districts") int32 Month = 0;
+};
+
+/** Live state of one district. Same order as AWindwardSimulation::Districts. */
+USTRUCT(BlueprintType)
+struct FWindwardDistrict
+{
+	GENERATED_BODY()
+
+	/** How much people here support the town's plans (0-100). */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Districts") float Support = 0.0f;
+	/** How much people here know about clean energy (0-100). */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Districts") float Awareness = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Districts") int32 People = 0;
+	/** Lived-in homes. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Districts") int32 Homes = 0;
+	/** Newest first, at most DistrictReasonsKept. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Districts") TArray<FWindwardSupportReason> Reasons;
+	/** Month of the last public meeting and information campaign (1 = the first month). 0 = none yet. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Districts") int32 LastMeetingMonth = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Districts") int32 LastCampaignMonth = 0;
+	/** What the last public meeting complained about most. Empty before the first one. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Districts") FText MainConcern;
 };
 
 /** A straight road the level designer places in the starting town. */
@@ -501,6 +572,10 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Starting Town")
 	TArray<FWindwardStartingBuilding> StartingBuildings;
+
+	/** Parts of town with their own Support and Awareness. A cell belongs to the first one in the list that contains it. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Districts")
+	TArray<FWindwardDistrictArea> Districts;
 
 	// ================= World size and terrain =================
 	/**
@@ -722,9 +797,13 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Grant", meta = (ClampMin = "0"))
 	int32 GrantMinMoney = 600;
 
-	/** GetPublicBacking() needed to apply. */
+	/** Average Support needed to apply... */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Grant", meta = (ClampMin = "0", ClampMax = "100"))
-	float GrantMinBacking = 45.0f;
+	float GrantMinSupport = 45.0f;
+
+	/** ...and average Awareness. Both are weighted by people. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Grant", meta = (ClampMin = "0", ClampMax = "100"))
+	float GrantMinAwareness = 35.0f;
 
 	/** Clean power promise: this average share (%)... */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Grant", meta = (ClampMin = "0", ClampMax = "100"))
@@ -742,9 +821,9 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Ownership")
 	TArray<FName> OwnerChoiceBuildings = { FName(TEXT("DA_CommunityWind")), FName(TEXT("DA_CommunitySolar")) };
 
-	/** Community shares need GetPublicBacking() above this. */
+	/** Community shares need Support above this in the district they are built in. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Ownership", meta = (ClampMin = "0", ClampMax = "100"))
-	float SharesMinBacking = 50.0f;
+	float SharesMinSupport = 50.0f;
 
 	/** Part of the cost the town pays at once with community shares. Residents raise the rest. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Ownership", meta = (ClampMin = "0", ClampMax = "1"))
@@ -814,9 +893,69 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Coal", meta = (ClampMin = "0.01", ClampMax = "1"))
 	float RepurposeBatteryEfficiency = 0.9f;
 
+	/** Tonnes of CO2 to build that battery. Its upkeep is RepurposeCost / UpkeepDivisor. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Coal", meta = (ClampMin = "0"))
+	float RepurposeCO2Tonnes = 40.0f;
+
 	/** Clean operations jobs at the old coal site once the battery works. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Coal", meta = (ClampMin = "0"))
 	int32 RepurposeJobs = 20;
+
+	/** Awareness in every district at the start. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Districts", meta = (ClampMin = "0", ClampMax = "100"))
+	float StartAwareness = 20.0f;
+
+	/** Each month Support moves this part of the way to its target (0.1 = 10%). The target starts at the homes' average Happiness. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Districts", meta = (ClampMin = "0", ClampMax = "1"))
+	float SupportMovePart = 0.1f;
+
+	/** Target: lost if more than this % of the district's homes are energy poor... */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Districts", meta = (ClampMin = "0", ClampMax = "100"))
+	float SupportEnergyPoorAbovePercent = 20.0f;
+
+	/** ...by this much. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Districts", meta = (ClampMin = "0"))
+	float SupportEnergyPoorPenalty = 10.0f;
+
+	/** Target: lost for each 1% of town unemployment... */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Districts", meta = (ClampMin = "0"))
+	float SupportPerUnemployedPercent = 0.25f;
+
+	/** ...above this %. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Districts", meta = (ClampMin = "0", ClampMax = "100"))
+	float SupportUnemploymentAbovePercent = 15.0f;
+
+	/** Target: gained while a finished community wind or solar plant stands in the district. More plants do not add more. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Districts")
+	float SupportCommunityGenerator = 15.0f;
+
+	/** The same for a developer's. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Districts")
+	float SupportDeveloperGenerator = 5.0f;
+
+	/** Support changes each district remembers. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Districts", meta = (ClampMin = "0"))
+	int32 DistrictReasonsKept = 5;
+
+	/** Coins for a public meeting in one district. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Districts", meta = (ClampMin = "0"))
+	int32 MeetingCost = 100;
+
+	/** AddSupport() amount of a public meeting. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Districts")
+	int32 MeetingSupport = 8;
+
+	/** Coins for an information campaign in one district. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Districts", meta = (ClampMin = "0"))
+	int32 CampaignCost = 150;
+
+	/** Awareness an information campaign adds. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Districts")
+	float CampaignAwareness = 15.0f;
+
+	/** A district can have one meeting and one campaign in this many months. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Districts", meta = (ClampMin = "1"))
+	int32 DistrictActionMonths = 6;
 
 	/** Jobs on each building site. Community shares count from the start of building, not while money is raised. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Jobs", meta = (ClampMin = "0"))
@@ -1054,7 +1193,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Debug")
 	bool bShowDebugWindArrows = false;
 
-	/** Current info view. Pollution / Noise tint the ground; Power / Happiness recolour buildings. */
+	/** Current info view. Pollution / Noise / Districts tint the ground; Power / Happiness recolour buildings. */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Overlay")
 	void SetOverlay(EWindwardOverlay InOverlay);
 
@@ -1185,10 +1324,6 @@ public:
 	float GetLoanPayment() const { return static_cast<float>(LoanPayment); }
 
 	// ================= Clean Islands Grant =================
-	/** How much the public supports the town's plans (0-100). Returns Happiness until districts exist. */
-	UFUNCTION(BlueprintPure, Category = "Windward|Grant")
-	float GetPublicBacking() const { return Metrics.Happiness; }
-
 	/** False if the grant can't be taken with this promise now; OutReason says why. */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Grant")
 	bool CanApplyForGrant(EWindwardGrantPromise Promise, FText& OutReason) const;
@@ -1211,6 +1346,46 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Windward|Grant")
 	float GetGrantCleanPercent() const;
 
+	// ================= Districts =================
+	/** Index in Districts of the district that holds this cell, or -1 if none does. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Districts")
+	int32 GetDistrictAt(FIntPoint Cell) const;
+
+	/** Live state of each district, in the order of Districts. */
+	const TArray<FWindwardDistrict>& GetDistrictStates() const { return DistrictStates; }
+
+	/** Support over all districts, weighted by people (0-100). */
+	UFUNCTION(BlueprintPure, Category = "Windward|Districts")
+	float GetAverageSupport() const;
+
+	/** Awareness over all districts, weighted by people (0-100). */
+	UFUNCTION(BlueprintPure, Category = "Windward|Districts")
+	float GetAverageAwareness() const;
+
+	/** False if a public meeting can't be held here now; OutReason says why. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Districts")
+	bool CanHoldMeeting(int32 DistrictIndex, FText& OutReason) const;
+
+	/** Raises Support in this district and finds out its main concern. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Districts")
+	bool HoldMeeting(int32 DistrictIndex);
+
+	/** False if an information campaign can't be run here now; OutReason says why. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Districts")
+	bool CanRunCampaign(int32 DistrictIndex, FText& OutReason) const;
+
+	/** Raises Awareness in this district. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Districts")
+	bool RunCampaign(int32 DistrictIndex);
+
+	/** Changes Support in the district of this cell at once and remembers why. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Districts")
+	void AddSupport(FIntPoint Cell, int32 Amount, const FText& Reason);
+
+	/** The same in every district. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Districts")
+	void AddTownSupport(int32 Amount, const FText& Reason);
+
 	// ================= Building =================
 	/** Coins the town pays to build this for this owner. */
 	UFUNCTION(BlueprintPure, Category = "Windward|Build")
@@ -1220,21 +1395,16 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Windward|Build")
 	bool CanChooseOwner(const UWindwardBuildingData* Data) const;
 
-	/** False if this can't be paid for this way now; OutReason says why. */
+	/**
+	 * False if this can't be paid for this way now; OutReason says why.
+	 * Without a place yet, community shares only need one district with enough Support. CanPlaceBuilding checks the district itself.
+	 */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
 	bool CanPayAs(const UWindwardBuildingData* Data, EWindwardOwner ForOwner, FText& OutReason) const;
 
 	/** Months until residents have raised their part (0 = nothing left to raise). */
 	UFUNCTION(BlueprintPure, Category = "Windward|Build")
 	int32 GetRaisingMonthsLeft(const FWindwardBuilding& Building) const;
-
-	/** Changes how much people around Cell support the town. Only writes to the log until districts exist. */
-	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
-	void AddSupport(FIntPoint Cell, int32 Amount, const FText& Reason);
-
-	/** The same for everyone in town. */
-	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
-	void AddTownSupport(int32 Amount, const FText& Reason);
 
 	/** Returns true if it fits. OutReason is the one-line message for the placement preview. */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
@@ -1466,6 +1636,22 @@ private:
 	/** Lights of a lived-in home while it is evening (kW). */
 	float HomeLightingUse(const FWindwardBuilding& B) const;
 	bool IsEvening(int32 Hour) const { return Hour >= EveningStartHour && Hour < EveningEndHour; }
+	/** Moves each district's Support towards its target. Called once a month, after CloseEnergyBills. */
+	void StepDistricts();
+	void ChangeSupport(int32 DistrictIndex, int32 Amount, const FText& Reason);
+	/** One thing that pulls a district's Support target up (above 0) or down. */
+	struct FSupportFactor
+	{
+		FText Reason;
+		float Amount = 0.0f;
+	};
+	/** Everything in the target besides the homes' Happiness. */
+	TArray<FSupportFactor> GetSupportFactors(int32 DistrictIndex) const;
+	/** The biggest negative here: the homes' average happiness factors and the support factors together. */
+	FText FindMainConcern(int32 DistrictIndex) const;
+	float AverageOverPeople(float FWindwardDistrict::* Value) const;
+	/** Shared by meetings and campaigns: money, and once every DistrictActionMonths. */
+	bool CanActInDistrict(int32 DistrictIndex, int32 LastMonth, int32 Cost, FText& OutReason) const;
 	/** Turns this month's bills into LastBill, energy poverty and the town averages. */
 	void CloseEnergyBills();
 	bool IsConductor(const FIntPoint& C) const;
@@ -1631,6 +1817,10 @@ private:
 	EWindwardGrantPromise GrantPromise = EWindwardGrantPromise::CleanPower;
 	UPROPERTY()
 	int32 GrantDeadlineMonth = 0;
+
+	/** Same order as Districts. */
+	UPROPERTY()
+	TArray<FWindwardDistrict> DistrictStates;
 
 	UPROPERTY()
 	bool bRetrainingOpen = false;

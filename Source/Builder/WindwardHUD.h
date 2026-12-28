@@ -34,6 +34,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|UI")
 	bool bShowTownHallPanel = false;
 
+	/** Open tab of the Town Hall panel, counted from 0 (Money, Funding, Districts). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|UI", meta = (ClampMin = "0"))
+	int32 TownHallTab = 0;
+
 	/** Hides the simulation's on-screen debug text while this UI is up. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|UI")
 	bool bReplaceDebugText = true;
@@ -123,6 +127,8 @@ private:
 	void DrawWindDial(float S);
 	void DrawInspectPanel(float S);
 	void DrawOverlayPanel(float S);
+	/** District names on the map, in the District view. */
+	void DrawDistrictNames(float S);
 	void DrawGoalsPanel(float S);
 	void DrawTownHallPanel(float S);
 	void DrawMilestonePanel(float S);

@@ -177,7 +177,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Windward")
 	void ClearSelection() { SelectedBuildingId = INDEX_NONE; }
 
-	/** O: cycles the info views (off, pollution, noise, power, happiness). */
+	/** O: cycles the info views (off, pollution, noise, power, happiness, districts). */
 	UFUNCTION(Exec, BlueprintCallable, Category = "Windward")
 	void CycleOverlay();
 
