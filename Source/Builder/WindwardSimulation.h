@@ -70,6 +70,19 @@ enum class EWindwardGrantStatus : uint8
 	Missed
 };
 
+/** Who owns a building, and so who earns from its power. */
+UENUM(BlueprintType)
+enum class EWindwardOwner : uint8
+{
+	Town,
+	/** Residents: the town still runs it, sells its power and pays the upkeep. */
+	Community,
+	/** Private: sells its own power and pays its own upkeep. */
+	Developer,
+	/** Rooftop solar. */
+	Household
+};
+
 /** One line of a home's "Why is Happiness X?" breakdown. */
 USTRUCT(BlueprintType)
 struct FWindwardHappinessFactor
@@ -121,12 +134,23 @@ struct FWindwardBuilding
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
 	bool bClosedByEmergency = false;
 
-	/** Placed by the player (counts embodied CO2 and refunds on removal). */
+	/** Placed by the player, whoever owns it (counts embodied CO2 and refunds on removal). */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
 	bool bPlayerBuilt = false;
 
+	/** Owner of the building itself. For its power use GetPowerOwner(). */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	EWindwardOwner Owner = EWindwardOwner::Town;
+
+	/** Owner of the power made here: rooftop solar belongs to the household, not to the owner of the building. */
+	EWindwardOwner GetPowerOwner() const { return bRooftopSolar ? EWindwardOwner::Household : Owner; }
+
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
 	float BatteryChargeKWh = 0.0f;
+
+	/** Part of BatteryChargeKWh that came from developers' generators. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	float DeveloperChargeKWh = 0.0f;
 
 	/** Clean buildings: CO2 avoided so far by replacing coal power (tonnes). */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
@@ -260,7 +284,7 @@ struct FWindwardMonthReport
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") float CoalMWh = 0.0f;
 	/** Clean power used (sun, wind and batteries), not counting wasted power. */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") float CleanMWh = 0.0f;
-	/** Power delivered and paid for. Leaves out what homes use from their own rooftop solar. */
+	/** Power the town sold. Leaves out what homes use from their own rooftop solar and what developers sell. */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") float SoldMWh = 0.0f;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") float Happiness = 0.0f;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 Workers = 0;
@@ -955,13 +979,21 @@ public:
 	float GetGrantCleanPercent() const;
 
 	// ================= Building =================
+	/** Coins the town pays to build this for this owner. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Build")
+	int32 GetBuildCost(const UWindwardBuildingData* Data, EWindwardOwner ForOwner) const;
+
 	/** Returns true if it fits. OutReason is the one-line message for the placement preview. */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
-	bool CanPlaceBuilding(UWindwardBuildingData* Data, FIntPoint Origin, bool bRotated, FText& OutReason, bool bIgnoreCost = false) const;
+	bool CanPlaceBuilding(UWindwardBuildingData* Data, FIntPoint Origin, bool bRotated, FText& OutReason, bool bIgnoreCost = false, EWindwardOwner ForOwner = EWindwardOwner::Town) const;
 
 	/** Places, charges and spawns the building. Returns its Id, or -1 if it can't go there. */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
-	int32 PlaceBuilding(UWindwardBuildingData* Data, FIntPoint Origin, bool bRotated, bool bPlayerBuilt = true, bool bLivedIn = true);
+	int32 PlaceBuilding(UWindwardBuildingData* Data, FIntPoint Origin, bool bRotated, bool bPlayerBuilt = true, bool bLivedIn = true, EWindwardOwner ForOwner = EWindwardOwner::Town);
+
+	/** False if this building can't be demolished; OutReason says why. Only what the town owns can be. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
+	bool CanRemoveBuilding(int32 BuildingId, FText& OutReason) const;
 
 	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
 	bool RemoveBuilding(int32 BuildingId);

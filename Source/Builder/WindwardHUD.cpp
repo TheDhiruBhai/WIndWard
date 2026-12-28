@@ -701,6 +701,17 @@ void AWindwardHUD::DrawArrow(const FVector2D& Center, const FVector2D& Dir, floa
 
 // ============================================================ Inspect panel, info views, UN goals
 
+static const TCHAR* OwnerName(EWindwardOwner Owner)
+{
+	switch (Owner)
+	{
+	case EWindwardOwner::Community: return TEXT("Community");
+	case EWindwardOwner::Developer: return TEXT("Private developer");
+	case EWindwardOwner::Household: return TEXT("Household");
+	default:                        return TEXT("Town");
+	}
+}
+
 void AWindwardHUD::DrawWrapped(const FString& Text, float X, float Y, float MaxW, const FLinearColor& Color, float Scale, float LineH)
 {
 	UFont* Font = GEngine->GetSmallFont();
@@ -748,6 +759,7 @@ void AWindwardHUD::DrawInspectPanel(float S)
 
 	TArray<TPair<FString, FLinearColor>> Lines;
 	auto Line = [&](const FString& T, const FLinearColor& C) { Lines.Add(TPair<FString, FLinearColor>(T, C)); };
+	Line(FString::Printf(TEXT("Owner: %s"), OwnerName(B.Owner)), ColText);
 	if (R == EWindwardRole::Home)
 	{
 		if (!B.bLivedIn)
@@ -766,7 +778,7 @@ void AWindwardHUD::DrawInspectPanel(float S)
 			Line(FString::Printf(TEXT("Power use %.1f kW%s"), D->PowerUseKW * (B.bInsulated ? Simulation->InsulatedPowerMultiplier : 1.0f), B.bInsulated ? TEXT("  (insulated)") : TEXT("")), ColText);
 			if (B.bRooftopSolar)
 			{
-				Line(TEXT("Rooftop solar fitted"), ColGood);
+				Line(FString::Printf(TEXT("Rooftop solar fitted, owner: %s"), OwnerName(B.GetPowerOwner())), ColGood);
 			}
 		}
 	}
@@ -829,7 +841,8 @@ void AWindwardHUD::DrawInspectPanel(float S)
 			Actions.Add({ FString::Printf(TEXT("Reopen coal plant   %d coins"), Sim->ReopenCoalCost), [Sim, Id]() { return Sim->SetCoalPlantOpen(Id, true); }, TEXT("Not enough money to reopen.") });
 		}
 	}
-	if (D->bPlayerCanRemove && B.bPlayerBuilt)
+	FText NoDemolish;
+	if (B.bPlayerBuilt && Sim->CanRemoveBuilding(Id, NoDemolish))
 	{
 		Actions.Add({ FString::Printf(TEXT("Demolish   +%d coins back"), D->Cost / 2), [Sim, Id]() { return Sim->RemoveBuilding(Id); }, TEXT("Can't demolish this.") });
 	}

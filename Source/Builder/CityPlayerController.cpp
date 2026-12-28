@@ -792,13 +792,14 @@ void ACityPlayerController::HandleAreaClick(const FIntPoint& ClickedCell)
 			{
 				Removed.Add(B.Id);
 				const int32 Refund = B.bPlayerBuilt && B.Data ? B.Data->Cost / 2 : 0;
-				if (Simulation->RemoveBuilding(B.Id))
+				FText Reason;
+				if (Simulation->CanRemoveBuilding(B.Id, Reason) && Simulation->RemoveBuilding(B.Id))
 				{
 					FloatText(B.Origin, B.Size, 1.2f, Refund > 0 ? FString::Printf(TEXT("Removed  +%d coins"), Refund) : FString(TEXT("Removed")), FLinearColor(1.0f, 0.55f, 0.45f));
 				}
 				else
 				{
-					ShowMessage(TEXT("Town buildings and the coal plant can't be bulldozed. Close coal from its actions instead."));
+					ShowMessage(Reason.ToString());
 				}
 			}
 		}
@@ -1135,7 +1136,7 @@ namespace
 {
 	enum class EEconAction : uint8
 	{
-		/** Buy Building and put it on the first free spot whose noise reaches no home. */
+		/** Put Building on the first free spot whose noise reaches no home, owned and paid for by Owner. */
 		PlaceAwayFromHomes,
 		/** Change the power price to Tariff. */
 		SetTariff,
@@ -1155,6 +1156,7 @@ namespace
 		EWindwardTariff Tariff = EWindwardTariff::Fair;
 		int32 Amount = 0;
 		EWindwardGrantPromise Promise = EWindwardGrantPromise::CleanPower;
+		EWindwardOwner Owner = EWindwardOwner::Town;
 	};
 
 	struct FEconPlan
@@ -1170,6 +1172,7 @@ namespace
 	{
 		const FEconStep Borrow{ .Month = 3, .Action = EEconAction::TakeLoan, .Amount = 4000 };
 		const FEconStep Turbine{ .Month = 3, .Action = EEconAction::PlaceAwayFromHomes, .Building = TEXT("DA_CommunityWind") };
+		const FEconStep DevTurbine{ .Month = 3, .Action = EEconAction::PlaceAwayFromHomes, .Building = TEXT("DA_CommunityWind"), .Owner = EWindwardOwner::Developer };
 		const FEconStep Grant{ .Month = 6, .Action = EEconAction::ApplyForGrant, .Promise = EWindwardGrantPromise::CleanPower };
 		static const TArray<FEconPlan> Plans = {
 			{ TEXT("Nothing"), {} },
@@ -1185,6 +1188,7 @@ namespace
 			{ TEXT("OneTurbine"), { Borrow, Turbine } },
 			{ TEXT("GrantMissed"), { Grant } },
 			{ TEXT("GrantKept"), { Borrow, Turbine, Grant } },
+			{ TEXT("DevTurbine"), { DevTurbine } },
 		};
 		return Plans;
 	}
@@ -1243,9 +1247,9 @@ namespace
 				for (int32 X = 0; X < GridSize.X; ++X)
 				{
 					const FIntPoint Cell(X, Y);
-					if (Sim.CanPlaceBuilding(Data, Cell, false, Reason)
+					if (Sim.CanPlaceBuilding(Data, Cell, false, Reason, false, Step.Owner)
 						&& !IsHomeWithin(Sim, Cell, Data->Footprint, Data->NoiseRadius)
-						&& Sim.PlaceBuilding(Data, Cell, false, true) != INDEX_NONE)
+						&& Sim.PlaceBuilding(Data, Cell, false, true, true, Step.Owner) != INDEX_NONE)
 					{
 						UE_LOG(LogTemp, Display, TEXT("WindwardEconTest: month %d, placed %s at (%d,%d)"), Step.Month, Step.Building, X, Y);
 						return true;

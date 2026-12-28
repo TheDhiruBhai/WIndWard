@@ -415,7 +415,13 @@ bool AWindwardSimulation::AdvanceToMonthEnd()
 
 // ============================================================ Building
 
-bool AWindwardSimulation::CanPlaceBuilding(UWindwardBuildingData* Data, FIntPoint Origin, bool bRotated, FText& OutReason, bool bIgnoreCost) const
+int32 AWindwardSimulation::GetBuildCost(const UWindwardBuildingData* Data, EWindwardOwner ForOwner) const
+{
+	const bool bTownPays = ForOwner == EWindwardOwner::Town || ForOwner == EWindwardOwner::Community;
+	return Data && bTownPays ? Data->Cost : 0;
+}
+
+bool AWindwardSimulation::CanPlaceBuilding(UWindwardBuildingData* Data, FIntPoint Origin, bool bRotated, FText& OutReason, bool bIgnoreCost, EWindwardOwner ForOwner) const
 {
 	if (!Data)
 	{
@@ -460,7 +466,8 @@ bool AWindwardSimulation::CanPlaceBuilding(UWindwardBuildingData* Data, FIntPoin
 		OutReason = LOCTEXT("NoRoad", "Front edge must touch a road.");
 		return false;
 	}
-	if (!bIgnoreCost && Metrics.Money < Data->Cost)
+	const int32 TownCost = GetBuildCost(Data, ForOwner);
+	if (!bIgnoreCost && TownCost > 0 && Metrics.Money < TownCost)
 	{
 		OutReason = LOCTEXT("NoMoney", "Not enough money.");
 		return false;
@@ -470,10 +477,10 @@ bool AWindwardSimulation::CanPlaceBuilding(UWindwardBuildingData* Data, FIntPoin
 	return true;
 }
 
-int32 AWindwardSimulation::PlaceBuilding(UWindwardBuildingData* Data, FIntPoint Origin, bool bRotated, bool bPlayerBuilt, bool bLivedIn)
+int32 AWindwardSimulation::PlaceBuilding(UWindwardBuildingData* Data, FIntPoint Origin, bool bRotated, bool bPlayerBuilt, bool bLivedIn, EWindwardOwner ForOwner)
 {
 	FText Reason;
-	if (!CanPlaceBuilding(Data, Origin, bRotated, Reason, !bPlayerBuilt))
+	if (!CanPlaceBuilding(Data, Origin, bRotated, Reason, !bPlayerBuilt, ForOwner))
 	{
 		return INDEX_NONE;
 	}
@@ -491,10 +498,11 @@ int32 AWindwardSimulation::PlaceBuilding(UWindwardBuildingData* Data, FIntPoint 
 	}
 	B.bLivedIn = Data->Role != EWindwardRole::Home || bLivedIn;
 	B.bPlayerBuilt = bPlayerBuilt;
+	B.Owner = ForOwner;
 
 	if (bPlayerBuilt)
 	{
-		AddLedger(TEXT("Building"), LOCTEXT("LedgerBuilding", "New buildings"), -Data->Cost, true);
+		AddLedger(TEXT("Building"), LOCTEXT("LedgerBuilding", "New buildings"), -GetBuildCost(Data, ForOwner), true);
 		CO2Committed += Data->EmbodiedCO2Tonnes;
 	}
 
@@ -535,14 +543,36 @@ int32 AWindwardSimulation::PlaceBuilding(UWindwardBuildingData* Data, FIntPoint 
 	return B.Id;
 }
 
+bool AWindwardSimulation::CanRemoveBuilding(int32 BuildingId, FText& OutReason) const
+{
+	const FWindwardBuilding* B = FindBuilding(BuildingId);
+	if (!B)
+	{
+		OutReason = LOCTEXT("RemoveNothing", "Nothing to demolish here.");
+		return false;
+	}
+	if (!B->Data->bPlayerCanRemove)
+	{
+		OutReason = LOCTEXT("RemoveService", "Town buildings and the coal plant can't be bulldozed. Close coal from its actions instead.");
+		return false;
+	}
+	if (B->Owner != EWindwardOwner::Town)
+	{
+		OutReason = LOCTEXT("RemoveNotOurs", "The town does not own this, so it can't demolish it.");
+		return false;
+	}
+	OutReason = FText::GetEmpty();
+	return true;
+}
+
 bool AWindwardSimulation::RemoveBuilding(int32 BuildingId)
 {
-	const int32* Found = IdToIndex.Find(BuildingId);
-	const int32 Index = Found ? *Found : INDEX_NONE;
-	if (Index == INDEX_NONE || !Buildings[Index].Data->bPlayerCanRemove)
+	FText Reason;
+	if (!CanRemoveBuilding(BuildingId, Reason))
 	{
 		return false;
 	}
+	const int32 Index = IdToIndex.FindChecked(BuildingId);
 
 	const FWindwardBuilding& B = Buildings[Index];
 	if (B.bPlayerBuilt)
@@ -806,6 +836,8 @@ void AWindwardSimulation::StepHour()
 	struct FNet
 	{
 		float Clean = 0.0f;
+		/** Part of Clean made by developers' generators. */
+		float Developer = 0.0f;
 		float Demand = 0.0f;
 		TArray<int32> Sources;
 		TArray<int32> Batteries;
@@ -828,6 +860,7 @@ void AWindwardSimulation::StepHour()
 		if (Out > 0.0f)
 		{
 			Net.Clean += Out;
+			Net.Developer += B.GetPowerOwner() == EWindwardOwner::Developer ? Out : 0.0f;
 			Net.Sources.Add(i);
 		}
 		if (B.Data->Role == EWindwardRole::Battery)
@@ -854,6 +887,8 @@ void AWindwardSimulation::StepHour()
 		const float CleanUsed = FMath::Min(Net.Clean, Net.Demand);
 		float Remaining = Net.Demand - CleanUsed;
 		float Spare = Net.Clean - CleanUsed;
+		// Power is mixed on the network, so developers have the same share of what is used, stored and wasted.
+		const float DeveloperShare = Net.Clean > 0.0f ? Net.Developer / Net.Clean : 0.0f;
 
 		// Charge batteries with spare sun and wind.
 		for (int32 BI : Net.Batteries)
@@ -865,6 +900,7 @@ void AWindwardSimulation::StepHour()
 			if (Put > 0.0f)
 			{
 				Bat.BatteryChargeKWh += Put * Eff;
+				Bat.DeveloperChargeKWh += Put * Eff * DeveloperShare;
 				Spare -= Put;
 			}
 		}
@@ -872,13 +908,17 @@ void AWindwardSimulation::StepHour()
 
 		// Batteries cover the gap first.
 		float FromBatt = 0.0f;
+		float DeveloperFromBatt = 0.0f;
 		for (int32 BI : Net.Batteries)
 		{
 			FWindwardBuilding& Bat = Buildings[BI];
 			const float Take = FMath::Min3(Remaining, Bat.Data->BatteryRateKW, Bat.BatteryChargeKWh);
 			if (Take > 0.0f)
 			{
+				const float DeveloperTake = Take * Bat.DeveloperChargeKWh / Bat.BatteryChargeKWh;
 				Bat.BatteryChargeKWh -= Take;
+				Bat.DeveloperChargeKWh = FMath::Clamp(Bat.DeveloperChargeKWh - DeveloperTake, 0.0f, Bat.BatteryChargeKWh);
+				DeveloperFromBatt += DeveloperTake;
 				Remaining -= Take;
 				FromBatt += Take;
 			}
@@ -942,9 +982,13 @@ void AWindwardSimulation::StepHour()
 		const float Served = FMath::Max(0.0f, Net.Demand - DarkKW);
 		MonthDemandKWh += Net.Demand * Scale;
 		MonthUsedKWh += Served * Scale;
-		MonthCleanKWh += FMath::Min(Served, CleanUsed + FromBatt) * Scale;
+		const float CleanDelivered = FMath::Min(Served, CleanUsed + FromBatt);
+		MonthCleanKWh += CleanDelivered * Scale;
 		MonthCoalKWh += FromCoal * Scale;
-		const float SoldKWh = FMath::Max(0.0f, Served - OwnRoofKW) * Scale;
+		// Developers are paid for their own power, so the town does not sell it.
+		const float DeveloperKW = CleanDelivered > 0.0f
+			? (CleanUsed * DeveloperShare + DeveloperFromBatt) * CleanDelivered / (CleanUsed + FromBatt) : 0.0f;
+		const float SoldKWh = FMath::Max(0.0f, Served - OwnRoofKW - DeveloperKW) * Scale;
 		MonthSoldKWh += SoldKWh;
 		MonthSales += SoldKWh / 1000.0f * GetTariffPrice(Tariff);
 
@@ -1022,7 +1066,8 @@ void AWindwardSimulation::StepMonth()
 			Income += Earned;
 			Business += Earned;
 		}
-		if (B.bPlayerBuilt && B.IsBuilt() && B.Data->Cost > 0)
+		const bool bTownPaysUpkeep = B.Owner == EWindwardOwner::Town || B.Owner == EWindwardOwner::Community;
+		if (B.bPlayerBuilt && bTownPaysUpkeep && B.IsBuilt() && B.Data->Cost > 0)
 		{
 			Costs += B.Data->Cost / UpkeepDivisor;
 			Upkeep += B.Data->Cost / UpkeepDivisor;
