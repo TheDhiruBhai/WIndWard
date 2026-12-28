@@ -362,7 +362,7 @@ void AWindwardHUD::DrawTopBar(float S)
 	DrawCard(X, CY, CW, CH, FString::Printf(TEXT("MONEY   %+d/mo"), M.LastMonthNet), Thousands(Money),
 		M.Money >= 0 ? ColText : ColBad, -1.0f, ColText, 0.0f, -1, S);
 	AddButton(X, CY, CW, CH, [this]() { ToggleTownHallPanel(); });
-	Tip(X, CW, TEXT("Money. Income: taxes from employed workers, industry, a busy market. Costs: coal fuel (rises every year) and upkeep of what you built. Blackouts cut income. Click or press M for the Town Hall."));
+	Tip(X, CW, TEXT("Money. Income: electricity sales, taxes from employed workers, and industry. Costs: coal fuel (rises every year) and upkeep of what you built. Blackouts cut sales and industry income. Click or press M for the Town Hall and the power price."));
 	X += CW + Gap;
 
 	const int32 People = FMath::RoundToInt(Roll(TEXT("People"), static_cast<float>(M.Population)));
@@ -1030,8 +1030,8 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	UFont* Small = GEngine->GetSmallFont();
 
 	struct FRow { FString Label; FString Value; FLinearColor Color; };
-	struct FAction { FString Label; TFunction<void()> OnClick; };
-	/** To add a feature to this panel, add a section, or add rows and buttons to one below. */
+	struct FAction { FString Label; TFunction<void()> OnClick; bool bActive = false; };
+	/** To add a feature to this panel, add a section, or add rows and buttons to one below. A section's buttons share one line. */
 	struct FSection { FString Title; FString EmptyText; TArray<FRow> Rows; TArray<FAction> Actions; };
 
 	auto Coins = [](int32 Amount) { return (Amount > 0 ? TEXT("+") : TEXT("")) + Thousands(Amount); };
@@ -1042,7 +1042,7 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	FSection Costs{ TEXT("COSTS"), TEXT("No costs") };
 	for (const FWindwardLedgerLine& L : Last.Lines)
 	{
-		if (!L.bOneOff)
+		if (!L.bOneOff && L.Amount != 0)
 		{
 			(L.Amount >= 0 ? Income : Costs).Rows.Add(LedgerRow(L.Label.ToString(), L.Amount));
 		}
@@ -1054,7 +1054,7 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	int32 OneOffSum = 0;
 	for (const FWindwardLedgerLine& L : Current.Lines)
 	{
-		if (L.bOneOff)
+		if (L.bOneOff && L.Amount != 0)
 		{
 			OneOffs.Rows.Add(LedgerRow(L.Label.ToString(), L.Amount));
 			OneOffSum += L.Amount;
@@ -1072,12 +1072,26 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	}
 	Sections.Add(OneOffs);
 
+	FSection Price{ TEXT("POWER PRICE, COINS PER MWH") };
+	Price.Rows.Add({ TEXT("Sold last month"),
+		Last.Month > 0 ? FString::Printf(TEXT("%.0f MWh"), Simulation->GetLastMonthReport().SoldMWh) : FString(TEXT("-")), ColText });
+	AWindwardSimulation* Sim = Simulation;
+	auto AddPrice = [&Price, Sim](const TCHAR* Name, EWindwardTariff T)
+	{
+		Price.Actions.Add({ FString::Printf(TEXT("%s  %s"), Name, *FString::SanitizeFloat(Sim->GetTariffPrice(T), 0)),
+			[Sim, T]() { Sim->SetTariff(T); }, Sim->GetTariff() == T });
+	};
+	AddPrice(TEXT("Cheap"), EWindwardTariff::Cheap);
+	AddPrice(TEXT("Fair"), EWindwardTariff::Fair);
+	AddPrice(TEXT("Full cost"), EWindwardTariff::FullCost);
+	Sections.Add(Price);
+
 	const float Pad = 16.0f * S, HeadH = 24.0f * S, RowH = 20.0f * S, BtnH = 28.0f * S, SecGap = 12.0f * S;
 	const float PW = 420.0f * S;
 	float PH = 76.0f * S + Pad;
 	for (const FSection& Sec : Sections)
 	{
-		PH += HeadH + FMath::Max(1, Sec.Rows.Num()) * RowH + Sec.Actions.Num() * (BtnH + 4.0f * S) + SecGap;
+		PH += HeadH + FMath::Max(1, Sec.Rows.Num()) * RowH + (Sec.Actions.Num() > 0 ? BtnH + 4.0f * S : 0.0f) + SecGap;
 	}
 	const float PX = (Canvas->SizeX - PW) * 0.5f, PY = FMath::Max(80.0f * S, (Canvas->SizeY - PH) * 0.42f);
 	DrawPanel(PX, PY, PW, PH, FLinearColor(PanelColor.R, PanelColor.G, PanelColor.B, 0.95f));
@@ -1107,11 +1121,22 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 			DrawLabel(Row.Value, Right - TW, Y, Row.Color, Small, S);
 			Y += RowH;
 		}
-		for (const FAction& Action : Sec.Actions)
+		if (Sec.Actions.Num() > 0)
 		{
-			DrawRect(FLinearColor(1.0f, 1.0f, 1.0f, 0.08f), PX + Pad, Y, PW - 2.0f * Pad, BtnH);
-			DrawLabel(Action.Label, PX + Pad + 10.0f * S, Y + 6.0f * S, ColText, Small, S);
-			AddButton(PX + Pad, Y, PW - 2.0f * Pad, BtnH, Action.OnClick);
+			const float BtnGap = 6.0f * S;
+			const float BtnW = (PW - 2.0f * Pad - (Sec.Actions.Num() - 1) * BtnGap) / Sec.Actions.Num();
+			float BX = PX + Pad;
+			for (const FAction& Action : Sec.Actions)
+			{
+				DrawRect(FLinearColor(1.0f, 1.0f, 1.0f, Action.bActive ? 0.22f : 0.08f), BX, Y, BtnW, BtnH);
+				if (Action.bActive)
+				{
+					DrawRect(AccentColor, BX, Y + BtnH - 3.0f * S, BtnW, 3.0f * S);
+				}
+				DrawLabel(Action.Label, BX + 10.0f * S, Y + 6.0f * S, Action.bActive ? ColText : ColMuted, Small, S);
+				AddButton(BX, Y, BtnW, BtnH, Action.OnClick);
+				BX += BtnW + BtnGap;
+			}
 			Y += BtnH + 4.0f * S;
 		}
 		Y += SecGap;

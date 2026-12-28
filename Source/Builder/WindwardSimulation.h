@@ -44,6 +44,15 @@ enum class EWindwardMarketState : uint8
 	Busy
 };
 
+/** What the town charges for electricity. */
+UENUM(BlueprintType)
+enum class EWindwardTariff : uint8
+{
+	Cheap,
+	Fair,
+	FullCost UMETA(DisplayName = "Full cost")
+};
+
 /** One line of a home's "Why is Happiness X?" breakdown. */
 USTRUCT(BlueprintType)
 struct FWindwardHappinessFactor
@@ -234,6 +243,8 @@ struct FWindwardMonthReport
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") float CoalMWh = 0.0f;
 	/** Clean power used (sun, wind and batteries), not counting wasted power. */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") float CleanMWh = 0.0f;
+	/** Power delivered and paid for. Leaves out what homes use from their own rooftop solar. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") float SoldMWh = 0.0f;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") float Happiness = 0.0f;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 Workers = 0;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 Employed = 0;
@@ -498,17 +509,27 @@ public:
 	int32 TaxPerEmployedWorker = 2;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money")
-	int32 MarketIncomePerHomeInRing = 1;
+	int32 MarketIncomePerHomeInRing = 0;
+
+	/** Coins per MWh sold at each power price. The player picks one with SetTariff(). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money", meta = (ClampMin = "0"))
+	float CheapPricePerMWh = 1.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money", meta = (ClampMin = "0"))
+	float FairPricePerMWh = 2.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money", meta = (ClampMin = "0"))
+	float FullCostPricePerMWh = 3.5f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money")
-	float CoalFuelCostPerMWh = 0.6f;
+	float CoalFuelCostPerMWh = 3.5f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money")
 	float FuelPriceRisePerYear = 0.1f;
 
 	/** Monthly upkeep = build cost / this. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money", meta = (ClampMin = "1"))
-	float UpkeepDivisor = 50.0f;
+	float UpkeepDivisor = 200.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money")
 	int32 RoadCostPerCell = 5;
@@ -517,13 +538,13 @@ public:
 	int32 PowerLineCostPerCell = 2;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money")
-	int32 RepairCost = 20;
+	int32 RepairCost = 100;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money")
-	int32 InsulateCost = 30;
+	int32 InsulateCost = 100;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money")
-	int32 RooftopSolarCost = 50;
+	int32 RooftopSolarCost = 220;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money")
 	int32 ReopenCoalCost = 300;
@@ -801,6 +822,17 @@ public:
 	/** Finished months, oldest first. */
 	UFUNCTION(BlueprintPure, Category = "Windward|Money")
 	TArray<FWindwardLedger> GetLedgerHistory() const { return LedgerHistory; }
+
+	/** Changes the power price from the next simulated hour on. Hours already sold keep their old price. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Money")
+	void SetTariff(EWindwardTariff NewTariff);
+
+	UFUNCTION(BlueprintPure, Category = "Windward|Money")
+	EWindwardTariff GetTariff() const { return Tariff; }
+
+	/** Coins per MWh at this power price. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Money")
+	float GetTariffPrice(EWindwardTariff ForTariff) const;
 
 	// ================= Building =================
 	/** Returns true if it fits. OutReason is the one-line message for the placement preview. */
@@ -1110,6 +1142,7 @@ private:
 	uint32 Seed = 1;
 	uint32 WeatherSeed = 1;
 	FWindwardMonthReport LastMonthReport;
+	EWindwardTariff Tariff = EWindwardTariff::Fair;
 	UPROPERTY()
 	FWindwardLedger CurrentLedger;
 	/** Finished months, oldest first, at most LedgerMonthsKept. */
@@ -1131,6 +1164,9 @@ private:
 	float MonthUsedKWh = 0.0f;
 	float MonthCleanKWh = 0.0f;
 	float MonthCoalKWh = 0.0f;
+	float MonthSoldKWh = 0.0f;
+	/** Coins earned from electricity, each hour at the price of that hour. */
+	float MonthSales = 0.0f;
 	float MonthCoalCO2 = 0.0f;
 	int32 MonthBlackoutHours = 0;
 	float BaselineCO2PerYear = 0.0f;

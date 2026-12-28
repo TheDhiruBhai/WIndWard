@@ -203,10 +203,13 @@ void AWindwardSimulation::StartNewGame()
 	LedgerHistory.Reset();
 	CurrentLedger = FWindwardLedger();
 	CurrentLedger.Month = 1;
+	Tariff = EWindwardTariff::Fair;
 	MonthDemandKWh = 0.0f;
 	MonthUsedKWh = 0.0f;
 	MonthCleanKWh = 0.0f;
 	MonthCoalKWh = 0.0f;
+	MonthSoldKWh = 0.0f;
+	MonthSales = 0.0f;
 	MonthCoalCO2 = 0.0f;
 	MonthBlackoutHours = 0;
 	CO2Committed = 0.0f;
@@ -909,10 +912,16 @@ void AWindwardSimulation::StepHour()
 			}
 			TotShort += Remaining;
 		}
+		// Power homes take from their own roof is not sold.
+		float OwnRoofKW = 0.0f;
 		for (int32 CI : Net.Consumers)
 		{
 			FWindwardBuilding& C = Buildings[CI];
 			C.bEverPowered |= !C.bDark;
+			if (!C.bDark && C.Data->Role == EWindwardRole::Home)
+			{
+				OwnRoofKW += FMath::Min(PowerUse(C), OutputNow(C, Sun, WindF));
+			}
 		}
 
 		// CO2 saved: clean power used instead of coal, shared between the sources.
@@ -931,6 +940,9 @@ void AWindwardSimulation::StepHour()
 		MonthUsedKWh += Served * Scale;
 		MonthCleanKWh += FMath::Min(Served, CleanUsed + FromBatt) * Scale;
 		MonthCoalKWh += FromCoal * Scale;
+		const float SoldKWh = FMath::Max(0.0f, Served - OwnRoofKW) * Scale;
+		MonthSoldKWh += SoldKWh;
+		MonthSales += SoldKWh / 1000.0f * GetTariffPrice(Tariff);
 
 		TotDemand += Net.Demand;
 		TotClean += CleanUsed;
@@ -995,7 +1007,7 @@ void AWindwardSimulation::StepMonth()
 	const float CoalFuel = MonthCoalKWh / 1000.0f * FuelPrice;
 	float Business = 0.0f;
 	float Upkeep = 0.0f;
-	float Income = static_cast<float>(Tax);
+	float Income = Tax + MonthSales;
 	float Costs = CoalFuel;
 	for (const FWindwardBuilding& B : Buildings)
 	{
@@ -1019,6 +1031,7 @@ void AWindwardSimulation::StepMonth()
 	// Each line is rounded on its own, so the largest one takes any difference from the rounded net.
 	FWindwardLedgerLine MonthLines[] = {
 		{ TEXT("Tax"), LOCTEXT("LedgerTax", "Tax from workers"), Tax, false },
+		{ TEXT("Sales"), LOCTEXT("LedgerSales", "Electricity sales"), FMath::RoundToInt(MonthSales), false },
 		{ TEXT("Business"), LOCTEXT("LedgerBusiness", "Business income"), FMath::RoundToInt(Business), false },
 		{ TEXT("Market"), LOCTEXT("LedgerMarket", "Market"), MarketIncome, false },
 		{ TEXT("CoalFuel"), LOCTEXT("LedgerCoalFuel", "Coal fuel"), -FMath::RoundToInt(CoalFuel), false },
@@ -1065,6 +1078,7 @@ void AWindwardSimulation::StepMonth()
 	LastMonthReport.DemandMWh = MonthDemandKWh / 1000.0f;
 	LastMonthReport.CoalMWh = MonthCoalKWh / 1000.0f;
 	LastMonthReport.CleanMWh = MonthCleanKWh / 1000.0f;
+	LastMonthReport.SoldMWh = MonthSoldKWh / 1000.0f;
 	LastMonthReport.Happiness = Metrics.Happiness;
 	LastMonthReport.Workers = Metrics.Workers;
 	LastMonthReport.Employed = Metrics.Employed;
@@ -1120,7 +1134,7 @@ void AWindwardSimulation::StepMonth()
 	GrowZones();
 
 	// ----- Reset the month -----
-	MonthDemandKWh = MonthUsedKWh = MonthCleanKWh = MonthCoalKWh = MonthCoalCO2 = 0.0f;
+	MonthDemandKWh = MonthUsedKWh = MonthCleanKWh = MonthCoalKWh = MonthCoalCO2 = MonthSoldKWh = MonthSales = 0.0f;
 	MonthBlackoutHours = 0;
 	for (FWindwardBuilding& B : Buildings)
 	{
@@ -2016,6 +2030,21 @@ float AWindwardSimulation::NextRandom()
 float AWindwardSimulation::NextWeatherRandom()
 {
 	return StepRandomStream(WeatherSeed);
+}
+
+void AWindwardSimulation::SetTariff(EWindwardTariff NewTariff)
+{
+	Tariff = NewTariff;
+}
+
+float AWindwardSimulation::GetTariffPrice(EWindwardTariff ForTariff) const
+{
+	switch (ForTariff)
+	{
+	case EWindwardTariff::Cheap:    return CheapPricePerMWh;
+	case EWindwardTariff::FullCost: return FullCostPricePerMWh;
+	default:                        return FairPricePerMWh;
+	}
 }
 
 void AWindwardSimulation::AddLedger(FName Key, const FText& Label, int32 Amount, bool bOneOff)

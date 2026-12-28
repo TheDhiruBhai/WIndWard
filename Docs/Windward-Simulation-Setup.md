@@ -39,10 +39,10 @@ This branch adds the game's metrics and mechanics, following *Windward: Core Des
 | DA_School | Service | 3×2 | 0 | 20 | | | | | | | | Untick Player Can Place / Remove |
 | DA_Clinic | Service | 2×2 | 0 | 20 | | | | | | | | Untick Player Can Place / Remove |
 | DA_CoalPlant | Coal Plant | 6×6 | 0 | | 5000 | 80 | | | 80 / 6 | 10 / 4 | | CO₂ per MWh 1.0. Untick Player Can Place / Remove |
-| DA_SmallWind | Wind | 1×1 | 80 | | 10 | | | | | | | Embodied CO₂ 2 |
-| DA_CommunityWind | Wind | 2×2 | 900 | | 500 | | | | | 10 / 3 | | Embodied CO₂ 120 |
-| DA_CommunitySolar | Solar | 3×3 | 600 | | 250 | | | | | | | Embodied CO₂ 60 |
-| DA_Battery | Battery | 3×2 | 700 | | | | | | | | | Capacity 2000 kWh, rate 500 kW, efficiency 0.9, embodied CO₂ 40 |
+| DA_SmallWind | Wind | 1×1 | 350 | | 10 | | | | | | | Embodied CO₂ 2 |
+| DA_CommunityWind | Wind | 2×2 | 4000 | | 500 | | | | | 10 / 3 | | Embodied CO₂ 120 |
+| DA_CommunitySolar | Solar | 3×3 | 2700 | | 250 | | | | | | | Embodied CO₂ 60 |
+| DA_Battery | Battery | 3×2 | 3500 | | | | | | | | | Capacity 2000 kWh, rate 500 kW, efficiency 0.9, embodied CO₂ 40 |
 
 The factory and workshop use half the doc's power, matching the browser playtest. Without this, even 7 turbines and 6 batteries couldn't keep the lights on.
 

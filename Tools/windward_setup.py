@@ -65,16 +65,21 @@ BUILDINGS = [
     ("DA_CoalPlant", "Coal power station", "Fills any gap the sun and wind leave. Smoky and costly.", R.COAL_PLANT, (6, 6), 0,
      {"MaxOutputKW": 5000.0, "CO2PerMWh": 1.0, "Jobs": 80, "Pollution": 80.0, "PollutionRadius": 6,
       "NoisePenalty": 10, "NoiseRadius": 4, "bPlayerCanPlace": False, "bPlayerCanRemove": False, "PlaceholderHeight": 1.6}),
-    ("DA_SmallWind", "Small wind turbine", "Output follows the wind: calm 10%, medium 30%, strong 60%.", R.WIND, (1, 1), 80,
+    ("DA_SmallWind", "Small wind turbine", "Output follows the wind: calm 10%, medium 30%, strong 60%.", R.WIND, (1, 1), 350,
      {"MaxOutputKW": 10.0, "EmbodiedCO2Tonnes": 2.0, "PlaceholderHeight": 1.5}),
-    ("DA_CommunityWind", "Community wind turbine", "Big clean output, but noisy for close neighbours.", R.WIND, (2, 2), 900,
+    ("DA_CommunityWind", "Community wind turbine", "Big clean output, but noisy for close neighbours.", R.WIND, (2, 2), 4000,
      {"MaxOutputKW": 500.0, "NoisePenalty": 10, "NoiseRadius": 3, "EmbodiedCO2Tonnes": 120.0, "BuildMonths": 4, "PlaceholderHeight": 3.0}),
-    ("DA_CommunitySolar", "Community solar", "Works in daylight only.", R.SOLAR, (3, 3), 600,
+    ("DA_CommunitySolar", "Community solar", "Works in daylight only.", R.SOLAR, (3, 3), 2700,
      {"MaxOutputKW": 250.0, "EmbodiedCO2Tonnes": 60.0, "BuildMonths": 2, "PlaceholderHeight": 0.15}),
-    ("DA_Battery", "Community battery", "Charges from spare sun and wind, then powers the town when they fall short.", R.BATTERY, (3, 2), 700,
+    ("DA_Battery", "Community battery", "Charges from spare sun and wind, then powers the town when they fall short.", R.BATTERY, (3, 2), 3500,
      {"BatteryCapacityKWh": 2000.0, "BatteryRateKW": 500.0, "BatteryEfficiency": 0.9, "EmbodiedCO2Tonnes": 40.0,
       "BuildMonths": 2, "PlaceholderHeight": 0.5}),
 ]
+
+# Money values on the simulation actor. Keep them the same as the C++ defaults in WindwardSimulation.h.
+MONEY = {"StartingMoney": 2000, "CheapPricePerMWh": 1.0, "FairPricePerMWh": 2.0, "FullCostPricePerMWh": 3.5,
+         "CoalFuelCostPerMWh": 3.5, "UpkeepDivisor": 200.0, "MarketIncomePerHomeInRing": 0,
+         "RepairCost": 100, "InsulateCost": 100, "RooftopSolarCost": 220}
 
 BUILD_MENU = ["DA_Park", "DA_CommunitySolar", "DA_CommunityWind", "DA_SmallWind", "DA_Battery"]
 
@@ -161,6 +166,8 @@ def setup_level(a):
     setp(sim, "GrowFlatBlock", a["DA_FlatBlock"])
     setp(sim, "GrowWorkshop", a["DA_Workshop"])
     setp(sim, "GrowFactory", a["DA_Factory"])
+    for key, value in MONEY.items():
+        setp(sim, key, value)
     log("Windward setup: simulation placed with %d roads and %d starting buildings" % (len(roads), len(town)))
 
     unreal.EditorLoadingAndSavingUtils.save_dirty_packages(True, True)

@@ -1136,7 +1136,9 @@ namespace
 	enum class EEconAction : uint8
 	{
 		/** Buy Building and put it on the first free spot whose noise reaches no home. */
-		PlaceAwayFromHomes
+		PlaceAwayFromHomes,
+		/** Change the power price to Tariff. */
+		SetTariff
 	};
 
 	/** One scripted action, done at the start of Month (1 = the first month). */
@@ -1145,13 +1147,16 @@ namespace
 		int32 Month;
 		EEconAction Action;
 		/** Data Asset name from the build menu. */
-		const TCHAR* Building;
+		const TCHAR* Building = nullptr;
+		EWindwardTariff Tariff = EWindwardTariff::Fair;
 	};
 
 	struct FEconPlan
 	{
 		const TCHAR* Name;
 		TArray<FEconStep> Steps;
+		/** Coins at the start of this plan. 0 = the simulation's own StartingMoney. */
+		int32 StartingMoney = 0;
 	};
 
 	/** The plans WindwardEconTest can run. Add a plan or a step here. */
@@ -1161,6 +1166,12 @@ namespace
 			{ TEXT("Nothing"), {} },
 			{ TEXT("WindTest"), {
 				{ 1, EEconAction::PlaceAwayFromHomes, TEXT("DA_CommunityWind") },
+			}, 6000 },
+			{ TEXT("Cheap"), {
+				{ 1, EEconAction::SetTariff, nullptr, EWindwardTariff::Cheap },
+			} },
+			{ TEXT("FullCost"), {
+				{ 1, EEconAction::SetTariff, nullptr, EWindwardTariff::FullCost },
 			} },
 		};
 		return Plans;
@@ -1187,6 +1198,11 @@ namespace
 
 	bool RunEconStep(AWindwardSimulation& Sim, const FEconStep& Step, const TArray<TObjectPtr<UWindwardBuildingData>>& BuildMenu, const FIntPoint& GridSize)
 	{
+		if (Step.Action == EEconAction::SetTariff)
+		{
+			Sim.SetTariff(Step.Tariff);
+			return true;
+		}
 		const TObjectPtr<UWindwardBuildingData>* Found = BuildMenu.FindByPredicate(
 			[&Step](const TObjectPtr<UWindwardBuildingData>& D) { return D && D->GetName() == Step.Building; });
 		if (!Found)
@@ -1213,6 +1229,8 @@ namespace
 					}
 				}
 			}
+			break;
+		default:
 			break;
 		}
 		UE_LOG(LogTemp, Error, TEXT("WindwardEconTest: month %d, could not place %s (no free spot, or not enough money)."), Step.Month, Step.Building);
@@ -1243,10 +1261,17 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed)
 	{
 		Simulation->RandomSeed = Seed;
 	}
+	// Only this run starts with the plan's money; later resets use the normal amount again.
+	const int32 NormalStartingMoney = Simulation->StartingMoney;
+	if (Found->StartingMoney > 0)
+	{
+		Simulation->StartingMoney = Found->StartingMoney;
+	}
 	ResetDemoTown();
+	Simulation->StartingMoney = NormalStartingMoney;
 
 	const FIntPoint GridSize(GridManager->GridSizeX, GridManager->GridSizeY);
-	FString Csv = TEXT("Month,Wind,Money,Net,CleanPercent,CO2Total,DemandMWh,CoalMWh,CleanMWh,Happiness,Workers,Employed,People,BlackoutHours\n");
+	FString Csv = TEXT("Month,Wind,Money,Net,CleanPercent,CO2Total,DemandMWh,CoalMWh,CleanMWh,Happiness,Workers,Employed,People,BlackoutHours,SoldMWh\n");
 	FString LedgerCsv = TEXT("Month,Key,Amount,OneOff\n");
 	int32 Rows = 0;
 	int32 FailedSteps = 0;
@@ -1264,8 +1289,8 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed)
 			break;
 		}
 		const FWindwardMonthReport R = Simulation->GetLastMonthReport();
-		Csv += FString::Printf(TEXT("%d,%s,%d,%d,%.1f,%.2f,%.2f,%.2f,%.2f,%.1f,%d,%d,%d,%d\n"), R.Month, EconWindName(R.Wind), R.Money, R.Net,
-			R.CleanPercent, R.CO2TotalTonnes, R.DemandMWh, R.CoalMWh, R.CleanMWh, R.Happiness, R.Workers, R.Employed, R.People, R.BlackoutHours);
+		Csv += FString::Printf(TEXT("%d,%s,%d,%d,%.1f,%.2f,%.2f,%.2f,%.2f,%.1f,%d,%d,%d,%d,%.2f\n"), R.Month, EconWindName(R.Wind), R.Money, R.Net,
+			R.CleanPercent, R.CO2TotalTonnes, R.DemandMWh, R.CoalMWh, R.CleanMWh, R.Happiness, R.Workers, R.Employed, R.People, R.BlackoutHours, R.SoldMWh);
 		const FWindwardLedger Ledger = Simulation->GetLastLedger();
 		for (const FWindwardLedgerLine& L : Ledger.Lines)
 		{
