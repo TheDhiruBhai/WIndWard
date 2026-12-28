@@ -417,8 +417,54 @@ bool AWindwardSimulation::AdvanceToMonthEnd()
 
 int32 AWindwardSimulation::GetBuildCost(const UWindwardBuildingData* Data, EWindwardOwner ForOwner) const
 {
-	const bool bTownPays = ForOwner == EWindwardOwner::Town || ForOwner == EWindwardOwner::Community;
-	return Data && bTownPays ? Data->Cost : 0;
+	if (!Data)
+	{
+		return 0;
+	}
+	switch (ForOwner)
+	{
+	case EWindwardOwner::Town:      return Data->Cost;
+	case EWindwardOwner::Community: return FMath::RoundToInt(Data->Cost * SharesTownPart);
+	default:                        return 0;
+	}
+}
+
+bool AWindwardSimulation::CanChooseOwner(const UWindwardBuildingData* Data) const
+{
+	return Data && OwnerChoiceBuildings.Contains(Data->GetFName());
+}
+
+bool AWindwardSimulation::CanPayAs(const UWindwardBuildingData* Data, EWindwardOwner ForOwner, FText& OutReason) const
+{
+	if (ForOwner != EWindwardOwner::Town && !CanChooseOwner(Data))
+	{
+		OutReason = LOCTEXT("PayTownOnly", "Only the town can build this.");
+		return false;
+	}
+	if (ForOwner == EWindwardOwner::Community && GetPublicBacking() <= SharesMinBacking)
+	{
+		OutReason = FText::Format(LOCTEXT("PayBacking", "Needs public backing above {0} (now {1})."),
+			FMath::FloorToInt(SharesMinBacking), FMath::FloorToInt(GetPublicBacking()));
+		return false;
+	}
+	const int32 TownCost = GetBuildCost(Data, ForOwner);
+	if (TownCost > 0 && Metrics.Money < TownCost)
+	{
+		OutReason = LOCTEXT("NoMoney", "Not enough money.");
+		return false;
+	}
+	OutReason = FText::GetEmpty();
+	return true;
+}
+
+int32 AWindwardSimulation::GetRaisingMonthsLeft(const FWindwardBuilding& Building) const
+{
+	return FMath::DivideAndRoundUp(Building.RaisingHoursLeft, HoursPerMonth());
+}
+
+void AWindwardSimulation::AddSupport(FIntPoint Cell, int32 Amount, const FText& Reason)
+{
+	UE_LOG(LogTemp, Display, TEXT("Windward support, month %d | %+d at (%d,%d): %s"), CurrentLedger.Month, Amount, Cell.X, Cell.Y, *Reason.ToString());
 }
 
 bool AWindwardSimulation::CanPlaceBuilding(UWindwardBuildingData* Data, FIntPoint Origin, bool bRotated, FText& OutReason, bool bIgnoreCost, EWindwardOwner ForOwner) const
@@ -466,10 +512,8 @@ bool AWindwardSimulation::CanPlaceBuilding(UWindwardBuildingData* Data, FIntPoin
 		OutReason = LOCTEXT("NoRoad", "Front edge must touch a road.");
 		return false;
 	}
-	const int32 TownCost = GetBuildCost(Data, ForOwner);
-	if (!bIgnoreCost && TownCost > 0 && Metrics.Money < TownCost)
+	if (!bIgnoreCost && !CanPayAs(Data, ForOwner, OutReason))
 	{
-		OutReason = LOCTEXT("NoMoney", "Not enough money.");
 		return false;
 	}
 
@@ -499,6 +543,12 @@ int32 AWindwardSimulation::PlaceBuilding(UWindwardBuildingData* Data, FIntPoint 
 	B.bLivedIn = Data->Role != EWindwardRole::Home || bLivedIn;
 	B.bPlayerBuilt = bPlayerBuilt;
 	B.Owner = ForOwner;
+	if (ForOwner == EWindwardOwner::Community)
+	{
+		B.SharesRaised = Data->Cost - GetBuildCost(Data, ForOwner);
+		B.RaisingHoursLeft = SharesRaiseMonths * HoursPerMonth();
+		B.BuildProgress = 0.0f;
+	}
 
 	if (bPlayerBuilt)
 	{
@@ -522,6 +572,15 @@ int32 AWindwardSimulation::PlaceBuilding(UWindwardBuildingData* Data, FIntPoint 
 	bNetworkDirty = true;
 	bEnvironmentDirty = true;
 	bRoadGridDirty = true;
+
+	if (bPlayerBuilt && ForOwner == EWindwardOwner::Community)
+	{
+		AddSupport(Origin, SharesSupport, LOCTEXT("SupportShares", "Community shares"));
+	}
+	else if (bPlayerBuilt && ForOwner == EWindwardOwner::Developer)
+	{
+		AddSupport(Origin, DeveloperSupport, LOCTEXT("SupportDeveloper", "Private developer"));
+	}
 
 	if (bPlayerBuilt && Data->Role == EWindwardRole::Wind)
 	{
@@ -1055,6 +1114,7 @@ void AWindwardSimulation::StepMonth()
 	const float CoalFuel = MonthCoalKWh / 1000.0f * FuelPrice;
 	float Business = 0.0f;
 	float Upkeep = 0.0f;
+	float Dividend = 0.0f;
 	float Income = Tax + MonthSales;
 	float Costs = CoalFuel;
 	for (const FWindwardBuilding& B : Buildings)
@@ -1072,11 +1132,16 @@ void AWindwardSimulation::StepMonth()
 			Costs += B.Data->Cost / UpkeepDivisor;
 			Upkeep += B.Data->Cost / UpkeepDivisor;
 		}
+		// The clock already shows the new month, so a building finished in the month's last hour has not worked yet.
+		if (B.SharesRaised > 0 && B.IsBuilt() && B.FinishedAtHour < TotalHours)
+		{
+			Dividend += B.SharesRaised * SharesDividendPerYear / 12.0f;
+		}
 	}
 	const int32 MarketIncome = Metrics.Market != EWindwardMarketState::Empty ? HomesInMarketRing * MarketIncomePerHomeInRing : 0;
 	Income += MarketIncome;
 	const int32 LoanPaid = StepLoan();
-	Costs += LoanPaid;
+	Costs += LoanPaid + Dividend;
 	Metrics.LastMonthNet = FMath::RoundToInt(Income - Costs);
 
 	// Each line is rounded on its own, so the largest one takes any difference from the rounded net.
@@ -1088,6 +1153,7 @@ void AWindwardSimulation::StepMonth()
 		{ TEXT("CoalFuel"), LOCTEXT("LedgerCoalFuel", "Coal fuel"), -FMath::RoundToInt(CoalFuel), false },
 		{ TEXT("Upkeep"), LOCTEXT("LedgerUpkeep", "Upkeep"), -FMath::RoundToInt(Upkeep), false },
 		{ TEXT("LoanPayment"), LOCTEXT("LedgerLoanPayment", "Loan payment"), -LoanPaid, false },
+		{ TEXT("Dividend"), LOCTEXT("LedgerDividend", "Dividends on community shares"), -FMath::RoundToInt(Dividend), false },
 	};
 	int32 LineSum = 0;
 	FWindwardLedgerLine* Largest = &MonthLines[0];
@@ -3766,6 +3832,12 @@ void AWindwardSimulation::UpdateConstruction()
 		{
 			continue;
 		}
+		if (B.RaisingHoursLeft > 0)
+		{
+			// Building starts once residents have raised their part.
+			--B.RaisingHoursLeft;
+			continue;
+		}
 		// Count whole hours, so rounding errors cannot add an extra hour to a long build.
 		const float HoursDone = FMath::RoundToFloat(B.BuildProgress * B.BuildHours) + 1.0f;
 		B.BuildProgress = FMath::Min(1.0f, HoursDone / FMath::Max(1.0f, B.BuildHours));
@@ -3776,6 +3848,7 @@ void AWindwardSimulation::UpdateConstruction()
 		if (B.IsBuilt())
 		{
 			// Open for business: switch on, then a little pop.
+			B.FinishedAtHour = TotalHours;
 			bNetworkDirty = true;
 			bEnvironmentDirty = true;
 			LastSpinWind = -1;

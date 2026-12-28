@@ -362,7 +362,7 @@ void AWindwardHUD::DrawTopBar(float S)
 	DrawCard(X, CY, CW, CH, FString::Printf(TEXT("MONEY   %+d/mo"), M.LastMonthNet), Thousands(Money),
 		M.Money >= 0 ? ColText : ColBad, -1.0f, ColText, 0.0f, -1, S);
 	AddButton(X, CY, CW, CH, [this]() { ToggleTownHallPanel(); });
-	Tip(X, CW, TEXT("Money. Income: electricity sales, taxes from employed workers, and industry. Costs: coal fuel (rises every year), upkeep of what you built, and loan payments. Blackouts cut sales and industry income. Click or press M for the Town Hall: power price, loan and grant."));
+	Tip(X, CW, TEXT("Money. Income: electricity sales, taxes from employed workers, and industry. Costs: coal fuel (rises every year), upkeep, loan payments and dividends on community shares. Blackouts cut sales and industry income. Click or press M for the Town Hall: power price, loan and grant."));
 	X += CW + Gap;
 
 	const int32 People = FMath::RoundToInt(Roll(TEXT("People"), static_cast<float>(M.Population)));
@@ -427,6 +427,11 @@ void AWindwardHUD::DrawTopBar(float S)
 			DrawLabel(FString::Printf(TEXT("batt %.0f%%"), M.BatteryFill * 100.0f), X + PW - 70.0f * S, CY + 7.0f * S, ColMuted, GEngine->GetSmallFont(), 0.9f * S);
 		}
 	}
+}
+
+static FString CostText(int32 Cost)
+{
+	return Cost > 0 ? FString::Printf(TEXT("%d coins"), Cost) : FString(TEXT("Free"));
 }
 
 void AWindwardHUD::DrawToolbar(float S)
@@ -503,7 +508,9 @@ void AWindwardHUD::DrawToolbar(float S)
 				continue;
 			}
 			const bool bSel = PC->SelectedBuilding == Data;
-			const bool bAfford = Simulation->GetMetrics().Money >= Data->Cost;
+			// The selected card shows the price of the chosen way to pay.
+			const int32 Cost = Simulation->GetBuildCost(Data, bSel ? PC->GetBuildOwner() : EWindwardOwner::Town);
+			const bool bAfford = Cost <= 0 || Simulation->GetMetrics().Money >= Cost;
 			DrawRect(bSel ? FLinearColor(1, 1, 1, 0.16f) : FLinearColor(1, 1, 1, 0.05f), PX, PY, CW, CH);
 			DrawRect(Data->GetCategoryColor(), PX, PY, CW, 4.0f * S);
 			if (bSel)
@@ -511,7 +518,7 @@ void AWindwardHUD::DrawToolbar(float S)
 				DrawRect(AccentColor, PX, PY + CH - 3.0f * S, CW, 3.0f * S);
 			}
 			DrawLabel(Data->DisplayName.ToString(), PX + 9.0f * S, PY + 12.0f * S, ColText, Small, 1.0f * S);
-			FString Info = FString::Printf(TEXT("%d coins"), Data->Cost);
+			FString Info = CostText(Cost);
 			if (Data->MaxOutputKW > 0.0f)
 			{
 				Info += FString::Printf(TEXT("  %.0f kW"), Data->MaxOutputKW);
@@ -521,6 +528,49 @@ void AWindwardHUD::DrawToolbar(float S)
 			PX += CW + CG;
 		}
 		StatusY = PY - 34.0f * S;
+
+		// Ways to pay, for buildings that offer a choice. A blocked one shows why.
+		if (Simulation->CanChooseOwner(PC->SelectedBuilding))
+		{
+			struct FWay { const TCHAR* Name; EWindwardOwner Owner; FString Hint; };
+			const UWindwardBuildingData* Data = PC->SelectedBuilding;
+			const FWay Ways[] = {
+				{ TEXT("Town"), EWindwardOwner::Town, TEXT("The town owns it and sells its power.") },
+				{ TEXT("Shares"), EWindwardOwner::Community, FString::Printf(TEXT("Residents raise %d in %d months, for %s%% a year."),
+					Data->Cost - Simulation->GetBuildCost(Data, EWindwardOwner::Community), Simulation->SharesRaiseMonths,
+					*FString::SanitizeFloat(FMath::RoundToFloat(Simulation->SharesDividendPerYear * 1000.0f) / 10.0f, 0)) },
+				{ TEXT("Developer"), EWindwardOwner::Developer, TEXT("A private owner sells the power.") } };
+			const float WW = 300.0f * S, WH = 50.0f * S;
+			const int32 NumWays = UE_ARRAY_COUNT(Ways);
+			const float WaysW = NumWays * (WW + CG) - CG;
+			float WX = (Canvas->SizeX - WaysW) * 0.5f;
+			const float WY = PY - 8.0f * S - WH - 14.0f * S;
+			DrawPanel(WX - 8.0f * S, WY - 8.0f * S, WaysW + 16.0f * S, WH + 16.0f * S, PanelColor);
+			for (const FWay& Way : Ways)
+			{
+				FText Why;
+				const bool bOk = Simulation->CanPayAs(Data, Way.Owner, Why);
+				const bool bChosen = PC->GetBuildOwner() == Way.Owner;
+				const FString Price = CostText(Simulation->GetBuildCost(Data, Way.Owner));
+				DrawRect(FLinearColor(1.0f, 1.0f, 1.0f, bChosen ? 0.16f : bOk ? 0.05f : 0.02f), WX, WY, WW, WH);
+				if (bChosen)
+				{
+					DrawRect(AccentColor, WX, WY + WH - 3.0f * S, WW, 3.0f * S);
+				}
+				float TW = 0.0f, TH = 0.0f;
+				GetTextSize(Price, TW, TH, Small, S);
+				DrawLabel(Way.Name, WX + 9.0f * S, WY + 7.0f * S, bOk ? ColText : ColMuted, Small, S);
+				DrawLabel(Price, WX + WW - 9.0f * S - TW, WY + 7.0f * S, bOk ? ColText : ColMuted, Small, S);
+				DrawLabel(bOk ? Way.Hint : Why.ToString(), WX + 9.0f * S, WY + 27.0f * S, bOk ? ColMuted : ColWarn, Small, 0.85f * S);
+				if (bOk)
+				{
+					const EWindwardOwner WayOwner = Way.Owner;
+					AddButton(WX, WY, WW, WH, [PC, WayOwner]() { PC->SelectBuildOwner(WayOwner); });
+				}
+				WX += WW + CG;
+			}
+			StatusY = WY - 8.0f * S - 34.0f * S;
+		}
 	}
 
 	// Status line: what the current tool will do.
@@ -545,6 +595,11 @@ void AWindwardHUD::DrawToolbar(float S)
 	DrawLabel(Status, Canvas->SizeX * 0.5f, StatusY + 5.0f * S, StatusColor, Small, S, true);
 }
 
+static FString RaisingText(int32 MonthsLeft)
+{
+	return FString::Printf(TEXT("Raising money, %d month%s left"), MonthsLeft, MonthsLeft == 1 ? TEXT("") : TEXT("s"));
+}
+
 void AWindwardHUD::DrawHoverCard(float S)
 {
 	ACityPlayerController* PC = Cast<ACityPlayerController>(PlayerOwner);
@@ -560,6 +615,10 @@ void AWindwardHUD::DrawHoverCard(float S)
 	}
 
 	TArray<TPair<FString, FLinearColor>> Lines;
+	if (B.RaisingHoursLeft > 0)
+	{
+		Lines.Add({ RaisingText(Simulation->GetRaisingMonthsLeft(B)), ColWarn });
+	}
 	const EWindwardRole BRole = B.Data->Role;
 	if (BRole == EWindwardRole::Home)
 	{
@@ -760,6 +819,10 @@ void AWindwardHUD::DrawInspectPanel(float S)
 	TArray<TPair<FString, FLinearColor>> Lines;
 	auto Line = [&](const FString& T, const FLinearColor& C) { Lines.Add(TPair<FString, FLinearColor>(T, C)); };
 	Line(FString::Printf(TEXT("Owner: %s"), OwnerName(B.Owner)), ColText);
+	if (B.RaisingHoursLeft > 0)
+	{
+		Line(RaisingText(Simulation->GetRaisingMonthsLeft(B)), ColWarn);
+	}
 	if (R == EWindwardRole::Home)
 	{
 		if (!B.bLivedIn)
@@ -1309,7 +1372,8 @@ void AWindwardHUD::DrawConstruction(float S)
 		const float W = 90.0f * S, H = 8.0f * S;
 		DrawRect(FLinearColor(0, 0, 0, 0.55f), P.X - W * 0.5f - 2.0f, P.Y - 2.0f, W + 4.0f, H + 4.0f);
 		DrawRect(FLinearColor(1.0f, 0.72f, 0.2f, 1.0f), P.X - W * 0.5f, P.Y, W * B.BuildProgress, H);
-		DrawLabel(FString::Printf(TEXT("Building %.0f%%"), B.BuildProgress * 100.0f), P.X, P.Y - 18.0f * S, ColText, Small, 0.9f * S, true);
+		DrawLabel(B.RaisingHoursLeft > 0 ? RaisingText(Simulation->GetRaisingMonthsLeft(B))
+			: FString::Printf(TEXT("Building %.0f%%"), B.BuildProgress * 100.0f), P.X, P.Y - 18.0f * S, ColText, Small, 0.9f * S, true);
 	}
 	UnderConstruction = MoveTemp(Now);
 }

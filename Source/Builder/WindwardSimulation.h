@@ -152,6 +152,14 @@ struct FWindwardBuilding
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
 	float DeveloperChargeKWh = 0.0f;
 
+	/** Community shares: coins residents put in. The town pays a dividend on this once the building is finished. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	int32 SharesRaised = 0;
+
+	/** Community shares: in-game hours until all the money is raised and building starts. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	int32 RaisingHoursLeft = 0;
+
 	/** Clean buildings: CO2 avoided so far by replacing coal power (tonnes). */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
 	float CO2SavedTonnes = 0.0f;
@@ -189,6 +197,10 @@ struct FWindwardBuilding
 	float BuildHours = 0.0f;
 
 	bool IsBuilt() const { return BuildProgress >= 1.0f; }
+
+	/** Game hour when construction finished (0 = it was never under construction). */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	int64 FinishedAtHour = 0;
 
 	/** Which way the building's front faces (degrees; 0 = +X). Chosen so the front faces a road. */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
@@ -621,6 +633,34 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Grant", meta = (ClampMin = "1"))
 	int32 GrantDeadlineMonths = 24;
 
+	/** Data Assets the player can also build with community shares or a private developer. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Ownership")
+	TArray<FName> OwnerChoiceBuildings = { FName(TEXT("DA_CommunityWind")), FName(TEXT("DA_CommunitySolar")) };
+
+	/** Community shares need GetPublicBacking() above this. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Ownership", meta = (ClampMin = "0", ClampMax = "100"))
+	float SharesMinBacking = 50.0f;
+
+	/** Part of the cost the town pays at once with community shares. Residents raise the rest. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Ownership", meta = (ClampMin = "0", ClampMax = "1"))
+	float SharesTownPart = 0.6f;
+
+	/** Months residents need to raise their part. Building starts after that. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Ownership", meta = (ClampMin = "0"))
+	int32 SharesRaiseMonths = 3;
+
+	/** 0.06 = the town pays residents 6% a year on what they raised, monthly, once the building works. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Ownership", meta = (ClampMin = "0"))
+	float SharesDividendPerYear = 0.06f;
+
+	/** AddSupport() amount when the player picks community shares. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Ownership")
+	int32 SharesSupport = 15;
+
+	/** AddSupport() amount when the player picks a private developer. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Ownership")
+	int32 DeveloperSupport = 5;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money")
 	int32 RoadCostPerCell = 5;
 
@@ -982,6 +1022,22 @@ public:
 	/** Coins the town pays to build this for this owner. */
 	UFUNCTION(BlueprintPure, Category = "Windward|Build")
 	int32 GetBuildCost(const UWindwardBuildingData* Data, EWindwardOwner ForOwner) const;
+
+	/** True if the player can pick who builds and owns this (town, community shares or a developer). */
+	UFUNCTION(BlueprintPure, Category = "Windward|Build")
+	bool CanChooseOwner(const UWindwardBuildingData* Data) const;
+
+	/** False if this can't be paid for this way now; OutReason says why. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
+	bool CanPayAs(const UWindwardBuildingData* Data, EWindwardOwner ForOwner, FText& OutReason) const;
+
+	/** Months until residents have raised their part (0 = nothing left to raise). */
+	UFUNCTION(BlueprintPure, Category = "Windward|Build")
+	int32 GetRaisingMonthsLeft(const FWindwardBuilding& Building) const;
+
+	/** Changes how much people around Cell support the town. Only writes to the log until districts exist. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
+	void AddSupport(FIntPoint Cell, int32 Amount, const FText& Reason);
 
 	/** Returns true if it fits. OutReason is the one-line message for the placement preview. */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Build")

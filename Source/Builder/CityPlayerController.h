@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/PlayerController.h"
+#include "WindwardSimulation.h"
 #include "CityPlayerController.generated.h"
 
 class AGridManager;
@@ -92,8 +93,17 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward")
 	bool bRotateBuilding = false;
 
+	/** Picking another building goes back to paying as the town. */
 	UFUNCTION(BlueprintCallable, Category = "Windward")
 	void SelectBuildingData(UWindwardBuildingData* Data);
+
+	/** How to pay for the selected building, if it offers a choice. */
+	UFUNCTION(BlueprintCallable, Category = "Windward")
+	void SelectBuildOwner(EWindwardOwner NewOwner) { ChosenOwner = NewOwner; }
+
+	/** Who will own the next building placed: the chosen owner, or the town if there is no choice. */
+	UFUNCTION(BlueprintPure, Category = "Windward")
+	EWindwardOwner GetBuildOwner() const;
 
 	UFUNCTION(BlueprintCallable, Category = "Windward")
 	void SelectPowerLineMode();
@@ -217,6 +227,8 @@ private:
 
 	UPROPERTY()
 	TObjectPtr<AWindwardSimulation> Simulation;
+
+	EWindwardOwner ChosenOwner = EWindwardOwner::Town;
 
 	bool bIsDraggingArea = false;
 	FIntPoint AreaStartCell = FIntPoint::ZeroValue;

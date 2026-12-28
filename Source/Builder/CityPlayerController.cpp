@@ -350,9 +350,10 @@ void ACityPlayerController::UpdateBuildingPreview(const FVector& GroundLocation)
 	if (Simulation && SelectedBuilding)
 	{
 		FText Reason;
-		bIsFree = Simulation->CanPlaceBuilding(SelectedBuilding, Cell, bRotated, Reason);
-		PlacementStatus = FString::Printf(TEXT("%s   %d coins   %s"),
-			*SelectedBuilding->DisplayName.ToString(), SelectedBuilding->Cost,
+		bIsFree = Simulation->CanPlaceBuilding(SelectedBuilding, Cell, bRotated, Reason, false, GetBuildOwner());
+		const int32 Cost = Simulation->GetBuildCost(SelectedBuilding, GetBuildOwner());
+		PlacementStatus = FString::Printf(TEXT("%s   %s   %s"), *SelectedBuilding->DisplayName.ToString(),
+			Cost > 0 ? *FString::Printf(TEXT("%d coins"), Cost) : TEXT("Free"),
 			bIsFree ? TEXT("Click to build") : *Reason.ToString());
 		bPlacementOk = bIsFree;
 	}
@@ -450,18 +451,20 @@ void ACityPlayerController::HandleLeftClick()
 			bool bRotated = bRotateBuilding;
 			ResolveBuildingPlacement(ClickedCell, Origin, bRotated);
 			FText Reason;
-			if (!Simulation->CanPlaceBuilding(SelectedBuilding, Origin, bRotated, Reason))
+			const EWindwardOwner BuildOwner = GetBuildOwner();
+			const int32 Cost = Simulation->GetBuildCost(SelectedBuilding, BuildOwner);
+			if (!Simulation->CanPlaceBuilding(SelectedBuilding, Origin, bRotated, Reason, false, BuildOwner))
 			{
 				ShowMessage(Reason.ToString());
 				return;
 			}
-			if (Simulation->PlaceBuilding(SelectedBuilding, Origin, bRotated, true, true) != INDEX_NONE)
+			if (Simulation->PlaceBuilding(SelectedBuilding, Origin, bRotated, true, true, BuildOwner) != INDEX_NONE)
 			{
 				const FIntPoint Size = bRotated ? FIntPoint(SelectedBuilding->Footprint.Y, SelectedBuilding->Footprint.X) : SelectedBuilding->Footprint;
 				const FLinearColor Gold(1.0f, 0.82f, 0.35f), Green(0.45f, 0.95f, 0.55f), Blue(0.55f, 0.8f, 1.0f);
-				if (SelectedBuilding->Cost > 0)
+				if (Cost > 0)
 				{
-					FloatText(Origin, Size, 1.6f, FString::Printf(TEXT("-%d coins"), SelectedBuilding->Cost), Gold);
+					FloatText(Origin, Size, 1.6f, FString::Printf(TEXT("-%d coins"), Cost), Gold);
 				}
 				if (SelectedBuilding->MaxOutputKW > 0.0f)
 				{
@@ -640,8 +643,17 @@ bool ACityPlayerController::IsAreaMode() const
 		|| CurrentMode == EPlacementMode::ZoneIndustry || CurrentMode == EPlacementMode::Bulldoze;
 }
 
+EWindwardOwner ACityPlayerController::GetBuildOwner() const
+{
+	return Simulation && Simulation->CanChooseOwner(SelectedBuilding) ? ChosenOwner : EWindwardOwner::Town;
+}
+
 void ACityPlayerController::SelectBuildingData(UWindwardBuildingData* Data)
 {
+	if (Data != SelectedBuilding)
+	{
+		ChosenOwner = EWindwardOwner::Town;
+	}
 	SelectedBuilding = Data;
 	SelectBuildingMode();
 }
@@ -907,6 +919,7 @@ void ACityPlayerController::ResetDemoTown()
 	}
 	ResetActiveDrags();
 	SelectedBuildingId = INDEX_NONE;
+	ChosenOwner = EWindwardOwner::Town;
 	Simulation->ResetToStartingTown();
 	ShowMessage(TEXT("Demo reset to starting town."), FColor(160, 220, 255));
 }
@@ -1173,6 +1186,8 @@ namespace
 		const FEconStep Borrow{ .Month = 3, .Action = EEconAction::TakeLoan, .Amount = 4000 };
 		const FEconStep Turbine{ .Month = 3, .Action = EEconAction::PlaceAwayFromHomes, .Building = TEXT("DA_CommunityWind") };
 		const FEconStep DevTurbine{ .Month = 3, .Action = EEconAction::PlaceAwayFromHomes, .Building = TEXT("DA_CommunityWind"), .Owner = EWindwardOwner::Developer };
+		const FEconStep BorrowForShares{ .Month = 3, .Action = EEconAction::TakeLoan, .Amount = 1000 };
+		const FEconStep SharesTurbine{ .Month = 3, .Action = EEconAction::PlaceAwayFromHomes, .Building = TEXT("DA_CommunityWind"), .Owner = EWindwardOwner::Community };
 		const FEconStep Grant{ .Month = 6, .Action = EEconAction::ApplyForGrant, .Promise = EWindwardGrantPromise::CleanPower };
 		static const TArray<FEconPlan> Plans = {
 			{ TEXT("Nothing"), {} },
@@ -1189,6 +1204,7 @@ namespace
 			{ TEXT("GrantMissed"), { Grant } },
 			{ TEXT("GrantKept"), { Borrow, Turbine, Grant } },
 			{ TEXT("DevTurbine"), { DevTurbine } },
+			{ TEXT("SharesTurbine"), { BorrowForShares, SharesTurbine } },
 		};
 		return Plans;
 	}
@@ -1260,7 +1276,11 @@ namespace
 		default:
 			break;
 		}
-		UE_LOG(LogTemp, Error, TEXT("WindwardEconTest: month %d, could not place %s (no free spot, or not enough money)."), Step.Month, Step.Building);
+		if (Sim.CanPayAs(Data, Step.Owner, Reason))
+		{
+			Reason = FText::FromString(TEXT("No free spot."));
+		}
+		UE_LOG(LogTemp, Error, TEXT("WindwardEconTest: month %d, could not place %s: %s"), Step.Month, Step.Building, *Reason.ToString());
 		return false;
 	}
 
