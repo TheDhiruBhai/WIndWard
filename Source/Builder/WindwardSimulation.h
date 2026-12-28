@@ -70,6 +70,19 @@ enum class EWindwardGrantStatus : uint8
 	Missed
 };
 
+/** Steps to close the coal plant, in order. There is no way back. */
+UENUM(BlueprintType)
+enum class EWindwardCoalStage : uint8
+{
+	Open,
+	Announced,
+	/** Fewer jobs and less smoke. It still fills any gap in the power. */
+	BackupOnly UMETA(DisplayName = "Backup only"),
+	Closed,
+	/** The site is, or is being turned into, a battery. */
+	Repurposed
+};
+
 /** Who owns a building, and so who earns from its power. */
 UENUM(BlueprintType)
 enum class EWindwardOwner : uint8
@@ -145,13 +158,20 @@ struct FWindwardBuilding
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
 	bool bRooftopSolar = false;
 
-	/** Coal plant only: false = closed. */
+	/** Coal plant only. */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
-	bool bOpen = true;
+	EWindwardCoalStage CoalStage = EWindwardCoalStage::Open;
 
-	/** Coal plant: the climate emergency closed it, not the player, so it does not count for the milestone. */
+	/** Coal plant: it still burns coal when the town needs it. */
+	bool IsCoalRunning() const { return CoalStage < EWindwardCoalStage::Closed; }
+
+	/** Coal plant: month its closure was announced (1 = the first month). 0 = not announced. */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
-	bool bClosedByEmergency = false;
+	int32 CoalAnnouncedMonth = 0;
+
+	/** Coal plant: the climate emergency or F10 closed it, not the player, so it does not count for the milestone or the grant. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	bool bForcedClosed = false;
 
 	/** Placed by the player, whoever owns it (counts embodied CO2 and refunds on removal). */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
@@ -746,6 +766,58 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Ownership")
 	int32 DeveloperSupport = 5;
 
+	/** AddSupport() amount around the plant when its closure is announced. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Coal")
+	int32 CoalAnnounceSupport = -10;
+
+	/** Months after the announcement before the plant can go to backup only. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Coal", meta = (ClampMin = "0"))
+	int32 CoalBackupMonths = 6;
+
+	/** Jobs left at the plant on backup only. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Coal", meta = (ClampMin = "0"))
+	int32 CoalBackupJobs = 40;
+
+	/** Smoke on backup only, as a share of the normal amount. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Coal", meta = (ClampMin = "0", ClampMax = "1"))
+	float CoalBackupPollution = 0.5f;
+
+	/** Coins to close the plant. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Coal", meta = (ClampMin = "0"))
+	int32 CoalCloseCost = 1000;
+
+	/** Closing with fewer months of notice than this brings protests... */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Coal", meta = (ClampMin = "0"))
+	int32 CoalNoticeMonths = 12;
+
+	/** ...and this AddTownSupport() amount. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Coal")
+	int32 CoalEarlyCloseSupport = -15;
+
+	/** Coins to turn the closed plant into a battery. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Coal", meta = (ClampMin = "0"))
+	int32 RepurposeCost = 1500;
+
+	/** Months the conversion takes. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Coal", meta = (ClampMin = "0"))
+	int32 RepurposeMonths = 2;
+
+	/** Battery on the old coal site. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Coal", meta = (ClampMin = "0"))
+	float RepurposeBatteryKWh = 2000.0f;
+
+	/** Most power that battery takes or gives. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Coal", meta = (ClampMin = "0"))
+	float RepurposeBatteryKW = 500.0f;
+
+	/** Share of the power put in that is stored. Same as the community battery. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Coal", meta = (ClampMin = "0.01", ClampMax = "1"))
+	float RepurposeBatteryEfficiency = 0.9f;
+
+	/** Clean operations jobs at the old coal site once the battery works. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Coal", meta = (ClampMin = "0"))
+	int32 RepurposeJobs = 20;
+
 	/** Jobs on each building site. Community shares count from the start of building, not while money is raised. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Jobs", meta = (ClampMin = "0"))
 	int32 ConstructionJobsPerProject = 10;
@@ -792,9 +864,6 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money")
 	int32 RooftopSolarCost = 220;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money")
-	int32 ReopenCoalCost = 300;
 
 	/** Finished months the money ledger keeps. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money", meta = (ClampMin = "1"))
@@ -1163,6 +1232,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
 	void AddSupport(FIntPoint Cell, int32 Amount, const FText& Reason);
 
+	/** The same for everyone in town. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
+	void AddTownSupport(int32 Amount, const FText& Reason);
+
 	/** Returns true if it fits. OutReason is the one-line message for the placement preview. */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
 	bool CanPlaceBuilding(UWindwardBuildingData* Data, FIntPoint Origin, bool bRotated, FText& OutReason, bool bIgnoreCost = false, EWindwardOwner ForOwner = EWindwardOwner::Town) const;
@@ -1222,8 +1295,24 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Windward|Actions")
 	bool AddRooftopSolar(int32 BuildingId);
 
-	UFUNCTION(BlueprintCallable, Category = "Windward|Actions")
-	bool SetCoalPlantOpen(int32 BuildingId, bool bInOpen);
+	/** False if the coal plant can't go to this stage now; OutReason says why. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Coal")
+	bool CanSetCoalStage(int32 BuildingId, EWindwardCoalStage NewStage, FText& OutReason) const;
+
+	/** Moves the coal plant on to this stage and pays for it. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Coal")
+	bool SetCoalStage(int32 BuildingId, EWindwardCoalStage NewStage);
+
+	/** Closes every running coal plant at once, free and without checks (climate emergency, F10). False if none was running. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Coal")
+	bool ForceCloseCoal();
+
+	/** kWh missing to get this plant's network through a calm night on full batteries and wind alone. 0 = enough. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Coal")
+	float GetNightShortfallKWh(int32 BuildingId) const;
+
+	/** kWh this building can store: a finished battery, or the finished battery on the old coal site. Others 0. */
+	float GetBatteryCapacityKWh(const FWindwardBuilding& B) const { return GetBattery(B).CapacityKWh; }
 
 	// ================= Retraining centre =================
 	/** False if the retraining centre can't be opened now; OutReason says why. */
@@ -1241,7 +1330,7 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Windward|Jobs")
 	int32 GetRetrained() const { return Retrained; }
 
-	/** True once the carbon budget has run out. Coal plants can then never open again. */
+	/** True once the carbon budget has run out. This closes the coal plant for good. */
 	UFUNCTION(BlueprintPure, Category = "Windward|Query")
 	bool IsClimateEmergency() const { return bClimateEmergency; }
 
@@ -1340,7 +1429,7 @@ private:
 	void ClearLoan();
 	/** Retrains this month's group and closes the centre when everyone is done. Called once a month, after Employed is counted. */
 	void StepRetraining();
-	/** True if the town itself closed every coal plant. A climate emergency closure does not count. */
+	/** True if the player closed every coal plant. A forced closure does not count. */
 	bool IsCoalClosedByTown() const;
 	/** Month-end check of the grant promise. Must run before the month's ledger closes. */
 	void CheckGrantPromise();
@@ -1361,6 +1450,17 @@ private:
 	const FWindwardBuilding* FindBuilding(int32 Id) const;
 	/** Makes power now or could: sun, wind, open coal. A battery only stores power, so it is not a source. */
 	bool IsSource(const FWindwardBuilding& B) const;
+	struct FBattery
+	{
+		float CapacityKWh = 0.0f;
+		float RateKW = 0.0f;
+		float Efficiency = 1.0f;
+	};
+	FBattery GetBattery(const FWindwardBuilding& B) const;
+	/** Smoke this building makes now. Less for a coal plant on backup, none once it is closed. */
+	float PollutionNow(const FWindwardBuilding& B) const;
+	/** Shared by the player's closure and a forced one. */
+	void MarkCoalClosed(FWindwardBuilding& B, bool bForced);
 	/** Power use without lighting (kW). The same every hour. */
 	float PowerUse(const FWindwardBuilding& B) const;
 	/** Lights of a lived-in home while it is evening (kW). */

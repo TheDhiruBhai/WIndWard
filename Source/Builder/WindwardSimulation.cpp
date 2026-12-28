@@ -470,6 +470,11 @@ void AWindwardSimulation::AddSupport(FIntPoint Cell, int32 Amount, const FText& 
 	UE_LOG(LogTemp, Display, TEXT("Windward support, month %d | %+d at (%d,%d): %s"), CurrentLedger.Month, Amount, Cell.X, Cell.Y, *Reason.ToString());
 }
 
+void AWindwardSimulation::AddTownSupport(int32 Amount, const FText& Reason)
+{
+	UE_LOG(LogTemp, Display, TEXT("Windward support, month %d | %+d for the whole town: %s"), CurrentLedger.Month, Amount, *Reason.ToString());
+}
+
 bool AWindwardSimulation::CanPlaceBuilding(UWindwardBuildingData* Data, FIntPoint Origin, bool bRotated, FText& OutReason, bool bIgnoreCost, EWindwardOwner ForOwner) const
 {
 	if (!Data)
@@ -845,26 +850,176 @@ bool AWindwardSimulation::AddRooftopSolar(int32 BuildingId)
 	return true;
 }
 
-bool AWindwardSimulation::SetCoalPlantOpen(int32 BuildingId, bool bInOpen)
+bool AWindwardSimulation::CanSetCoalStage(int32 BuildingId, EWindwardCoalStage NewStage, FText& OutReason) const
 {
+	const FWindwardBuilding* B = FindBuilding(BuildingId);
+	if (!B || B->Data->Role != EWindwardRole::CoalPlant)
+	{
+		OutReason = LOCTEXT("CoalNone", "This is not a coal plant.");
+		return false;
+	}
+	if (bGameOver)
+	{
+		OutReason = LOCTEXT("CoalGameOver", "The game is over.");
+		return false;
+	}
+	if (B->CoalStage >= NewStage)
+	{
+		OutReason = LOCTEXT("CoalNoWayBack", "The plant can't go back a stage.");
+		return false;
+	}
+	if (NewStage == EWindwardCoalStage::Repurposed)
+	{
+		if (B->CoalStage != EWindwardCoalStage::Closed)
+		{
+			OutReason = LOCTEXT("CoalCloseFirst", "Close the plant first.");
+			return false;
+		}
+	}
+	else if (NewStage != EWindwardCoalStage::Announced && B->CoalStage == EWindwardCoalStage::Open)
+	{
+		OutReason = LOCTEXT("CoalAnnounceFirst", "Announce the closure first.");
+		return false;
+	}
+	if (NewStage == EWindwardCoalStage::BackupOnly)
+	{
+		const int32 MonthsLeft = B->CoalAnnouncedMonth + CoalBackupMonths - CurrentLedger.Month;
+		if (MonthsLeft > 0)
+		{
+			OutReason = FText::Format(LOCTEXT("CoalBackupWait", "{0} months after announcing ({1} to go)."), CoalBackupMonths, MonthsLeft);
+			return false;
+		}
+	}
+	if (NewStage == EWindwardCoalStage::Closed)
+	{
+		const int32 MissingKWh = FMath::RoundToInt(GetNightShortfallKWh(BuildingId));
+		if (MissingKWh > 0)
+		{
+			OutReason = FText::Format(LOCTEXT("CoalNightShort", "A calm night is {0} kWh short."), MissingKWh);
+			return false;
+		}
+	}
+	const int32 Cost = NewStage == EWindwardCoalStage::Closed ? CoalCloseCost : NewStage == EWindwardCoalStage::Repurposed ? RepurposeCost : 0;
+	if (Cost > 0 && Metrics.Money < Cost)
+	{
+		OutReason = LOCTEXT("CoalNoMoney", "Not enough money.");
+		return false;
+	}
+	OutReason = FText::GetEmpty();
+	return true;
+}
+
+bool AWindwardSimulation::SetCoalStage(int32 BuildingId, EWindwardCoalStage NewStage)
+{
+	if (bNetworkDirty)
+	{
+		// The night check needs to know what is connected now.
+		RebuildNetworks();
+	}
+	const FString StageName = StaticEnum<EWindwardCoalStage>()->GetNameStringByValue(static_cast<int64>(NewStage));
+	FText Reason;
+	if (!CanSetCoalStage(BuildingId, NewStage, Reason))
+	{
+		UE_LOG(LogTemp, Display, TEXT("Windward coal, month %d | not %s: %s"), CurrentLedger.Month, *StageName, *Reason.ToString());
+		return false;
+	}
 	FWindwardBuilding* B = FindBuilding(BuildingId);
-	if (!B || B->Data->Role != EWindwardRole::CoalPlant || B->bOpen == bInOpen)
+	switch (NewStage)
 	{
-		return false;
-	}
-	if (bInOpen && (bClimateEmergency || !TrySpend(ReopenCoalCost, TEXT("ReopenCoal"), LOCTEXT("LedgerReopenCoal", "Reopening the coal plant"))))
+	case EWindwardCoalStage::Announced:
+		B->CoalStage = NewStage;
+		B->CoalAnnouncedMonth = CurrentLedger.Month;
+		AddSupport(B->Origin, CoalAnnounceSupport, LOCTEXT("SupportCoalAnnounced", "Coal closure announced"));
+		break;
+	case EWindwardCoalStage::BackupOnly:
+		B->CoalStage = NewStage;
+		break;
+	case EWindwardCoalStage::Closed:
 	{
-		return false;
+		TrySpend(CoalCloseCost, TEXT("CoalClosure"), LOCTEXT("LedgerCoalClosure", "Closing the coal plant"));
+		MarkCoalClosed(*B, false);
+		if (CurrentLedger.Month - B->CoalAnnouncedMonth < CoalNoticeMonths)
+		{
+			AddTownSupport(CoalEarlyCloseSupport, LOCTEXT("SupportCoalEarly", "Coal plant closed at short notice"));
+			Say(TEXT("Protesters"), *FString::Printf(TEXT("We were promised time to prepare! Closing the plant with less than %d months' notice is no way to treat a town."), CoalNoticeMonths), NAME_None);
+		}
+		const int32 Untrained = FMath::Min(B->Data->Jobs, Metrics.Workers) - Retrained;
+		if (Untrained > 0)
+		{
+			Say(TEXT("Technician"), *FString::Printf(TEXT("The plant shut today and %d of us still need retraining before we can take other work."), Untrained), NAME_None);
+		}
+		break;
 	}
-	B->bOpen = bInOpen;
+	case EWindwardCoalStage::Repurposed:
+		TrySpend(RepurposeCost, TEXT("Repurposing"), LOCTEXT("LedgerRepurposing", "Repurposing the coal site"));
+		// From here it is a building site like any other, until UpdateConstruction finishes it.
+		B->CoalStage = NewStage;
+		B->BuildHours = static_cast<float>(RepurposeMonths * HoursPerMonth());
+		B->BuildProgress = RepurposeMonths > 0 ? 0.0f : 1.0f;
+		break;
+	default:
+		break;
+	}
+	UE_LOG(LogTemp, Display, TEXT("Windward coal, month %d | %s"), CurrentLedger.Month, *StageName);
 	UpdateVisual(*B);
 	bNetworkDirty = true;
 	bEnvironmentDirty = true;
-	if (!bInOpen)
-	{
-		Say(TEXT("Technician"), TEXT("Eighty of us lost our jobs at the plant today. If new work comes on clean power, we'll retrain for it."), TEXT("CoalClosed"));
-	}
 	return true;
+}
+
+void AWindwardSimulation::MarkCoalClosed(FWindwardBuilding& B, bool bForced)
+{
+	B.CoalStage = EWindwardCoalStage::Closed;
+	B.bForcedClosed = bForced;
+	UpdateVisual(B);
+	bNetworkDirty = true;
+	bEnvironmentDirty = true;
+}
+
+bool AWindwardSimulation::ForceCloseCoal()
+{
+	bool bAny = false;
+	for (FWindwardBuilding& B : Buildings)
+	{
+		if (B.Data->Role == EWindwardRole::CoalPlant && B.IsCoalRunning())
+		{
+			MarkCoalClosed(B, true);
+			bAny = true;
+			UE_LOG(LogTemp, Display, TEXT("Windward coal, month %d | Closed by force"), CurrentLedger.Month);
+		}
+	}
+	return bAny;
+}
+
+float AWindwardSimulation::GetNightShortfallKWh(int32 BuildingId) const
+{
+	const FWindwardBuilding* Coal = FindBuilding(BuildingId);
+	if (!Coal || Coal->NetworkId == INDEX_NONE)
+	{
+		return 0.0f;
+	}
+	// Only what shares a network with the plant loses its coal power, and only that can replace it.
+	float UseKW = 0.0f, WindKW = 0.0f, StoredKWh = 0.0f;
+	float LightsKW = NetworkStreetlights.IsValidIndex(Coal->NetworkId) ? NetworkStreetlights[Coal->NetworkId] * StreetlightKW : 0.0f;
+	for (const FWindwardBuilding& B : Buildings)
+	{
+		if (B.NetworkId == Coal->NetworkId)
+		{
+			UseKW += PowerUse(B);
+			LightsKW += HomeLightingUse(B);
+			WindKW += OutputNow(B, 0.0f, static_cast<float>(WindFactors.X));
+			StoredKWh += GetBatteryCapacityKWh(B);
+		}
+	}
+	float MissingKWh = -StoredKWh;
+	for (int32 Hour = 0; Hour < 24; ++Hour)
+	{
+		if (!IsDaylight(Hour))
+		{
+			MissingKWh += UseKW + (IsEvening(Hour) ? LightsKW : 0.0f) - WindKW;
+		}
+	}
+	return FMath::Max(0.0f, MissingKWh);
 }
 
 bool AWindwardSimulation::CanOpenRetraining(FText& OutReason) const
@@ -877,6 +1032,11 @@ bool AWindwardSimulation::CanOpenRetraining(FText& OutReason) const
 	if (bRetrainingOpen)
 	{
 		OutReason = LOCTEXT("RetrainOpen", "The centre is already open.");
+		return false;
+	}
+	if (!Buildings.ContainsByPredicate([](const FWindwardBuilding& B) { return B.Data && B.Data->Role == EWindwardRole::CoalPlant && B.CoalStage != EWindwardCoalStage::Open; }))
+	{
+		OutReason = LOCTEXT("RetrainAnnounceFirst", "Announce the closure first.");
 		return false;
 	}
 	if (Retrained >= RetrainedMax)
@@ -990,11 +1150,11 @@ void AWindwardSimulation::StepHour()
 			Net.Developer += B.GetPowerOwner() == EWindwardOwner::Developer ? Out : 0.0f;
 			Net.Sources.Add(i);
 		}
-		if (B.Data->Role == EWindwardRole::Battery)
+		if (GetBatteryCapacityKWh(B) > 0.0f)
 		{
 			Net.Batteries.Add(i);
 		}
-		if (B.Data->Role == EWindwardRole::CoalPlant && B.bOpen)
+		if (B.Data->Role == EWindwardRole::CoalPlant && B.IsCoalRunning())
 		{
 			Net.Coal = i;
 		}
@@ -1021,9 +1181,9 @@ void AWindwardSimulation::StepHour()
 		for (int32 BI : Net.Batteries)
 		{
 			FWindwardBuilding& Bat = Buildings[BI];
-			const UWindwardBuildingData* D = Bat.Data;
-			const float Eff = FMath::Max(D->BatteryEfficiency, 0.01f);
-			const float Put = FMath::Min3(Spare, D->BatteryRateKW, (D->BatteryCapacityKWh - Bat.BatteryChargeKWh) / Eff);
+			const FBattery Spec = GetBattery(Bat);
+			const float Eff = FMath::Max(Spec.Efficiency, 0.01f);
+			const float Put = FMath::Min3(Spare, Spec.RateKW, (Spec.CapacityKWh - Bat.BatteryChargeKWh) / Eff);
 			if (Put > 0.0f)
 			{
 				Bat.BatteryChargeKWh += Put * Eff;
@@ -1039,7 +1199,8 @@ void AWindwardSimulation::StepHour()
 		for (int32 BI : Net.Batteries)
 		{
 			FWindwardBuilding& Bat = Buildings[BI];
-			const float Take = FMath::Min3(Remaining, Bat.Data->BatteryRateKW, Bat.BatteryChargeKWh);
+			const FBattery Spec = GetBattery(Bat);
+			const float Take = FMath::Min3(Remaining, Spec.RateKW, Bat.BatteryChargeKWh);
 			if (Take > 0.0f)
 			{
 				const float DeveloperTake = Take * Bat.DeveloperChargeKWh / Bat.BatteryChargeKWh;
@@ -1050,7 +1211,7 @@ void AWindwardSimulation::StepHour()
 				FromBatt += Take;
 			}
 			BattStored += Bat.BatteryChargeKWh;
-			BattCap += Bat.Data->BatteryCapacityKWh;
+			BattCap += Spec.CapacityKWh;
 		}
 
 		// Coal fills whatever is still missing.
@@ -1356,7 +1517,7 @@ void AWindwardSimulation::StepMonth()
 
 	// Field note once coal smoke has cleared from homes.
 	const FWindwardBuilding* Coal = Buildings.FindByPredicate([](const FWindwardBuilding& B) { return B.Data->Role == EWindwardRole::CoalPlant; });
-	if (Coal && !Coal->bOpen)
+	if (Coal && !Coal->IsCoalRunning())
 	{
 		float Sum = 0.0f;
 		int32 Count = 0;
@@ -1545,11 +1706,12 @@ void AWindwardSimulation::RecalculateEnvironment()
 		{
 			continue;
 		}
-		const bool bActive = D->Role != EWindwardRole::CoalPlant || B.bOpen;
-		if (bActive && D->Pollution > 0.0f)
+		const bool bActive = D->Role != EWindwardRole::CoalPlant || B.IsCoalRunning();
+		const float Pollution = PollutionNow(B);
+		if (Pollution > 0.0f)
 		{
 			// Smoke drifts with the wind: it reaches further downwind and less far upwind (an egg-shaped plume).
-			ForEachPlumeCell(B.Origin, B.Size, D->Pollution, D->PollutionRadius,
+			ForEachPlumeCell(B.Origin, B.Size, Pollution, D->PollutionRadius,
 				[&](const FIntPoint& C, float Amount) { PollutionLayer.Cells.FindOrAdd(C) += Amount; });
 		}
 		if (bActive && D->NoisePenalty > 0)
@@ -1649,7 +1811,8 @@ void AWindwardSimulation::RecalculateEnvironment()
 		}
 		else if (D->Role == EWindwardRole::CoalPlant)
 		{
-			Jobs.Fossil += B.bOpen ? D->Jobs : 0;
+			Jobs.Fossil += !B.IsCoalRunning() ? 0 : B.CoalStage == EWindwardCoalStage::BackupOnly ? FMath::Min(CoalBackupJobs, D->Jobs) : D->Jobs;
+			Jobs.CleanOperations += B.CoalStage == EWindwardCoalStage::Repurposed ? RepurposeJobs : 0;
 		}
 		else if (D->Role == EWindwardRole::Service)
 		{
@@ -1664,7 +1827,7 @@ void AWindwardSimulation::RecalculateEnvironment()
 	Metrics.Happiness = Homes > 0 ? HappySum / Homes : static_cast<float>(BaseHappiness);
 	Metrics.Population = Population;
 	Metrics.Workers = Population / 2;
-	Jobs.CleanOperations = FMath::RoundToInt(CleanJobsMW * CleanJobsPerMW);
+	Jobs.CleanOperations += FMath::RoundToInt(CleanJobsMW * CleanJobsPerMW);
 	Metrics.Jobs = Jobs;
 	Metrics.JobsAvailable = Jobs.Total();
 	// Coal workers only take other work once they are retrained.
@@ -1879,25 +2042,10 @@ void AWindwardSimulation::CheckCarbonBudget()
 	}
 
 	bClimateEmergency = true;
-	bool bClosedNow = false;
-	for (FWindwardBuilding& B : Buildings)
-	{
-		if (B.Data->Role == EWindwardRole::CoalPlant && B.bOpen)
-		{
-			B.bOpen = false;
-			B.bClosedByEmergency = true;
-			bClosedNow = true;
-			UpdateVisual(B);
-		}
-	}
-	if (bClosedNow)
-	{
-		bNetworkDirty = true;
-		bEnvironmentDirty = true;
-	}
+	const bool bClosedNow = ForceCloseCoal();
 	Say(TEXT("Climate emergency"), bClosedNow
 		? TEXT("The carbon budget is used up. The coal plant has been closed for good.")
-		: TEXT("The carbon budget is used up. The coal plant can never open again."), NAME_None);
+		: TEXT("The carbon budget is used up. The coal plant was already closed."), NAME_None);
 }
 
 void AWindwardSimulation::UpdateBankruptcy()
@@ -2013,7 +2161,7 @@ float AWindwardSimulation::GetOutputNowKW(int32 BuildingId) const
 	}
 	if (B->Data->Role == EWindwardRole::CoalPlant)
 	{
-		return B->bOpen ? Metrics.FromCoalKW : 0.0f;
+		return B->IsCoalRunning() ? Metrics.FromCoalKW : 0.0f;
 	}
 	return OutputNow(*B, IsDaylight(Metrics.Hour) ? SolarDaylightFactor : 0.0f, WindFactor());
 }
@@ -2134,11 +2282,11 @@ void AWindwardSimulation::PreviewPlumeOfBuilding(int32 BuildingId, TArray<FIntPo
 	OutCells.Reset();
 	OutPollution.Reset();
 	const FWindwardBuilding* B = FindBuilding(BuildingId);
-	if (!B || B->Data->Pollution <= 0.0f || (B->Data->Role == EWindwardRole::CoalPlant && !B->bOpen))
+	if (!B || PollutionNow(*B) <= 0.0f)
 	{
 		return;
 	}
-	ForEachPlumeCell(B->Origin, B->Size, B->Data->Pollution, B->Data->PollutionRadius, [&](const FIntPoint& C, float Amount)
+	ForEachPlumeCell(B->Origin, B->Size, PollutionNow(*B), B->Data->PollutionRadius, [&](const FIntPoint& C, float Amount)
 	{
 		OutCells.Add(C);
 		OutPollution.Add(FMath::Min(Amount, 100.0f));
@@ -2155,10 +2303,32 @@ bool AWindwardSimulation::IsSource(const FWindwardBuilding& B) const
 	{
 	case EWindwardRole::Solar:
 	case EWindwardRole::Wind:      return true;
-	case EWindwardRole::CoalPlant: return B.bOpen;
+	case EWindwardRole::CoalPlant: return B.IsCoalRunning();
 	case EWindwardRole::Home:      return B.bRooftopSolar && B.bLivedIn;
 	default:                       return false;
 	}
+}
+
+AWindwardSimulation::FBattery AWindwardSimulation::GetBattery(const FWindwardBuilding& B) const
+{
+	if (B.IsBuilt() && B.Data->Role == EWindwardRole::Battery)
+	{
+		return { B.Data->BatteryCapacityKWh, B.Data->BatteryRateKW, B.Data->BatteryEfficiency };
+	}
+	if (B.IsBuilt() && B.CoalStage == EWindwardCoalStage::Repurposed)
+	{
+		return { RepurposeBatteryKWh, RepurposeBatteryKW, RepurposeBatteryEfficiency };
+	}
+	return FBattery();
+}
+
+float AWindwardSimulation::PollutionNow(const FWindwardBuilding& B) const
+{
+	if (B.Data->Role != EWindwardRole::CoalPlant)
+	{
+		return B.Data->Pollution;
+	}
+	return !B.IsCoalRunning() ? 0.0f : B.CoalStage == EWindwardCoalStage::BackupOnly ? B.Data->Pollution * CoalBackupPollution : B.Data->Pollution;
 }
 
 float AWindwardSimulation::PowerUse(const FWindwardBuilding& B) const
@@ -2475,7 +2645,7 @@ bool AWindwardSimulation::IsCoalClosedByTown() const
 	{
 		if (B.Data && B.Data->Role == EWindwardRole::CoalPlant)
 		{
-			if (B.bOpen || B.bClosedByEmergency)
+			if (B.IsCoalRunning() || B.bForcedClosed)
 			{
 				return false;
 			}
@@ -2514,9 +2684,9 @@ bool AWindwardSimulation::CanApplyForGrant(EWindwardGrantPromise Promise, FText&
 		return false;
 	}
 	if (Promise == EWindwardGrantPromise::CoalClosed && !IsCoalClosedByTown()
-		&& !Buildings.ContainsByPredicate([](const FWindwardBuilding& B) { return B.Data && B.Data->Role == EWindwardRole::CoalPlant && B.bOpen; }))
+		&& !Buildings.ContainsByPredicate([](const FWindwardBuilding& B) { return B.Data && B.Data->Role == EWindwardRole::CoalPlant && B.IsCoalRunning(); }))
 	{
-		// No plant, or the climate emergency closed it: this promise could never be kept.
+		// No plant, or it was closed by force: this promise could never be kept.
 		OutReason = LOCTEXT("GrantNoCoal", "No coal plant left to close.");
 		return false;
 	}
@@ -2637,7 +2807,7 @@ void AWindwardSimulation::SpawnVisual(FWindwardBuilding& B)
 			PSC->SetWorldRotation(FRotator(0.0f, Metrics.SmokeDriftDegrees, 0.0f));
 			PSC->RegisterComponent();
 			TargetActor->AddInstanceComponent(PSC);
-			if (B.bOpen)
+			if (B.IsCoalRunning())
 			{
 				PSC->Activate(true);
 			}
@@ -2807,7 +2977,7 @@ void AWindwardSimulation::UpdateVisual(const FWindwardBuilding& B)
 	{
 		return;
 	}
-	const bool bGreyedOut = (B.Data->Role == EWindwardRole::Home && !B.bLivedIn) || (B.Data->Role == EWindwardRole::CoalPlant && !B.bOpen);
+	const bool bGreyedOut = (B.Data->Role == EWindwardRole::Home && !B.bLivedIn) || (B.Data->Role == EWindwardRole::CoalPlant && !B.IsCoalRunning() && GetBatteryCapacityKWh(B) <= 0.0f);
 	const FLinearColor Grey(0.35f, 0.33f, 0.31f);
 
 	UpdateRooftopSolarVisual(B);
@@ -2815,7 +2985,7 @@ void AWindwardSimulation::UpdateVisual(const FWindwardBuilding& B)
 	{
 		if (UParticleSystemComponent* PSC = Actor->FindComponentByClass<UParticleSystemComponent>())
 		{
-			if (B.bOpen)
+			if (B.IsCoalRunning())
 			{
 				if (!PSC->IsActive())
 				{
@@ -3367,7 +3537,7 @@ void AWindwardSimulation::UpdateSmoke(float DeltaTime)
 			float Max = 0.0f;
 			for (const FWindwardBuilding& B : Buildings)
 			{
-				if (B.Data && B.Data->Role == EWindwardRole::CoalPlant && B.bOpen) Max += B.Data->MaxOutputKW;
+				if (B.Data && B.Data->Role == EWindwardRole::CoalPlant && B.IsCoalRunning()) Max += B.Data->MaxOutputKW;
 			}
 			return Max;
 		}();
@@ -3385,7 +3555,7 @@ void AWindwardSimulation::UpdateSmoke(float DeltaTime)
 			float Rate = 0.0f;
 			if (B.Data->Role == EWindwardRole::CoalPlant)
 			{
-				Rate = (B.bOpen && CoalMaxKW > 0.0f) ? CoalSmokeRate * CoalShare : 0.0f;
+				Rate = (B.IsCoalRunning() && CoalMaxKW > 0.0f) ? CoalSmokeRate * CoalShare : 0.0f;
 			}
 			else if (B.Data->Role == EWindwardRole::Industry)
 			{
@@ -3740,7 +3910,7 @@ void AWindwardSimulation::UpdateDayNightAndFog(float DeltaTime)
 			bool bCoalOpen = false;
 			for (const FWindwardBuilding& B : Buildings)
 			{
-				if (B.Data && B.Data->Role == EWindwardRole::CoalPlant && B.bOpen)
+				if (B.Data && B.Data->Role == EWindwardRole::CoalPlant && B.IsCoalRunning())
 				{
 					bCoalOpen = true;
 					break;
@@ -3810,7 +3980,7 @@ FLinearColor AWindwardSimulation::GetOverlayColor(const FWindwardBuilding& B) co
 		}
 		if (R == EWindwardRole::CoalPlant)
 		{
-			return B.bOpen ? FLinearColor(0.35f, 0.22f, 0.15f) : Neutral;
+			return B.IsCoalRunning() ? FLinearColor(0.35f, 0.22f, 0.15f) : GetBatteryCapacityKWh(B) > 0.0f ? FLinearColor(0.15f, 0.55f, 1.0f) : Neutral;
 		}
 		if (PowerUse(B) <= 0.0f)
 		{
@@ -4032,6 +4202,7 @@ void AWindwardSimulation::UpdateConstruction()
 		{
 			// Open for business: switch on, then a little pop.
 			B.FinishedAtHour = TotalHours;
+			UpdateVisual(B);
 			bNetworkDirty = true;
 			bEnvironmentDirty = true;
 			LastSpinWind = -1;
@@ -4070,7 +4241,7 @@ float AWindwardSimulation::MilestoneValue(int32 Index, float& Target) const
 	case 5: Target = 1; return Count([](const FWindwardBuilding& B) { return B.Data->Role == EWindwardRole::Battery; });
 	case 6: Target = 250; return static_cast<float>(Metrics.Population);
 	case 7: Target = CleanPowerTarget; return MilestoneCleanPercent();
-	case GCloseCoalMilestone: Target = 1; return Count([](const FWindwardBuilding& B) { return B.Data->Role == EWindwardRole::CoalPlant && !B.bOpen && !B.bClosedByEmergency; });
+	case GCloseCoalMilestone: Target = 1; return IsCoalClosedByTown() ? 1.0f : 0.0f;
 	case 9:
 	{
 		int32 G7, G9, G11, G13;
@@ -4094,7 +4265,7 @@ namespace
 		{ TEXT("Build a community battery"), TEXT("SDG 7: store spare sun and wind for the night."), TEXT("") },
 		{ TEXT("Grow to 250 people"), TEXT("SDG 11: zone homes along roads and keep people happy."), TEXT(" people") },
 		{ TEXT("Reach the clean power target"), TEXT("SDG 7: enough clean power to carry the town most hours."), TEXT("%") },
-		{ TEXT("Close the coal plant"), TEXT("SDG 13: Select tool, click the coal plant, Close it."), TEXT("") },
+		{ TEXT("Close the coal plant"), TEXT("SDG 13: Select tool, click the coal plant, announce it, then close it."), TEXT("") },
 		{ TEXT("Three stars on every goal"), TEXT("All four SDGs at their targets at once."), TEXT(" stars") },
 	};
 }
@@ -4108,10 +4279,10 @@ void AWindwardSimulation::CheckMilestones()
 		const float Value = MilestoneValue(MilestoneIndex, Target);
 		if (Value < Target)
 		{
-			if (MilestoneIndex == GCloseCoalMilestone && bClimateEmergency)
+			if (MilestoneIndex == GCloseCoalMilestone && Buildings.ContainsByPredicate([](const FWindwardBuilding& B) { return B.bForcedClosed; }))
 			{
 				// The player can no longer close it, so do not leave the tracker stuck here.
-				Say(TEXT("Milestone missed"), TEXT("the climate emergency closed the plant for you"), NAME_None);
+				Say(TEXT("Milestone missed"), bClimateEmergency ? TEXT("the climate emergency closed the plant for you") : TEXT("the plant was closed for you"), NAME_None);
 				++MilestoneIndex;
 				continue;
 			}

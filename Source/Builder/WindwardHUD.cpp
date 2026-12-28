@@ -603,6 +603,18 @@ static FString RaisingText(int32 MonthsLeft)
 	return FString::Printf(TEXT("Raising money, %d month%s left"), MonthsLeft, MonthsLeft == 1 ? TEXT("") : TEXT("s"));
 }
 
+static FString CoalStageText(const FWindwardBuilding& B)
+{
+	switch (B.CoalStage)
+	{
+	case EWindwardCoalStage::Announced:  return TEXT("Burning coal, closure announced");
+	case EWindwardCoalStage::BackupOnly: return TEXT("Burning coal, backup only");
+	case EWindwardCoalStage::Closed:     return TEXT("Closed. No smoke, no CO2.");
+	case EWindwardCoalStage::Repurposed: return B.IsBuilt() ? TEXT("Old coal site, now a battery") : TEXT("Being turned into a battery");
+	default:                             return TEXT("Burning coal");
+	}
+}
+
 void AWindwardHUD::DrawHoverCard(float S)
 {
 	ACityPlayerController* PC = Cast<ACityPlayerController>(PlayerOwner);
@@ -641,7 +653,11 @@ void AWindwardHUD::DrawHoverCard(float S)
 	}
 	else if (BRole == EWindwardRole::CoalPlant)
 	{
-		Lines.Add({ B.bOpen ? FString(TEXT("Burning coal")) : FString(TEXT("Closed")), B.bOpen ? ColBad : ColMuted });
+		Lines.Add({ CoalStageText(B), B.IsCoalRunning() ? ColBad : ColMuted });
+		if (Simulation->GetBatteryCapacityKWh(B) > 0.0f)
+		{
+			Lines.Add({ FString::Printf(TEXT("Stored %.0f kWh"), B.BatteryChargeKWh), ColText });
+		}
 	}
 	else if (BRole == EWindwardRole::Battery)
 	{
@@ -879,8 +895,20 @@ void AWindwardHUD::DrawInspectPanel(float S)
 	}
 	else if (R == EWindwardRole::CoalPlant)
 	{
-		Line(B.bOpen ? FString::Printf(TEXT("Burning coal: %.0f kW right now"), Simulation->GetOutputNowKW(B.Id)) : FString(TEXT("Closed. No smoke, no CO2.")), B.bOpen ? ColBad : ColGood);
-		Line(FString::Printf(TEXT("%.1f t CO2 per MWh"), D->CO2PerMWh), ColMuted);
+		Line(CoalStageText(B), B.IsCoalRunning() ? ColBad : ColGood);
+		if (B.IsCoalRunning())
+		{
+			Line(FString::Printf(TEXT("%.0f kW right now, %.1f t CO2 per MWh"), Simulation->GetOutputNowKW(B.Id), D->CO2PerMWh), ColMuted);
+			const int32 NoticeLeft = B.CoalAnnouncedMonth + Simulation->CoalNoticeMonths - Simulation->GetCurrentLedger().Month;
+			if (B.CoalStage != EWindwardCoalStage::Open && NoticeLeft > 0)
+			{
+				Line(FString::Printf(TEXT("Closing in the next %d month%s brings protests"), NoticeLeft, NoticeLeft == 1 ? TEXT("") : TEXT("s")), ColWarn);
+			}
+		}
+		if (Simulation->GetBatteryCapacityKWh(B) > 0.0f)
+		{
+			Line(FString::Printf(TEXT("Stored %.0f of %.0f kWh"), B.BatteryChargeKWh, Simulation->GetBatteryCapacityKWh(B)), ColText);
+		}
 		Line(FString::Printf(TEXT("Coal workers retrained: %d of %d%s"), Simulation->GetRetrained(), Simulation->RetrainedMax,
 			Simulation->IsRetrainingOpen() ? *FString::Printf(TEXT("   (%d coins a month)"), Simulation->RetrainingMonthlyCost) : TEXT("")), ColText);
 	}
@@ -911,13 +939,21 @@ void AWindwardHUD::DrawInspectPanel(float S)
 	}
 	if (R == EWindwardRole::CoalPlant)
 	{
-		if (B.bOpen)
+		// Every stage still to come, so the player can see the whole way.
+		const TPair<EWindwardCoalStage, FString> Stages[] = {
+			{ EWindwardCoalStage::Announced, TEXT("Announce the closure   free") },
+			{ EWindwardCoalStage::BackupOnly, TEXT("Backup only   free   (SDG 13)") },
+			{ EWindwardCoalStage::Closed, FString::Printf(TEXT("Close the plant   %d coins   (SDG 13)"), Sim->CoalCloseCost) },
+			{ EWindwardCoalStage::Repurposed, FString::Printf(TEXT("Turn into a battery   %d coins   (SDG 7)"), Sim->RepurposeCost) } };
+		for (const TPair<EWindwardCoalStage, FString>& Next : Stages)
 		{
-			Actions.Add({ TEXT("Close the coal plant   (SDG 13)"), [Sim, Id]() { return Sim->SetCoalPlantOpen(Id, false); }, TEXT("Can't close it right now.") });
-		}
-		else if (!Sim->IsClimateEmergency())
-		{
-			Actions.Add({ FString::Printf(TEXT("Reopen coal plant   %d coins"), Sim->ReopenCoalCost), [Sim, Id]() { return Sim->SetCoalPlantOpen(Id, true); }, TEXT("Not enough money to reopen.") });
+			if (Next.Key > B.CoalStage)
+			{
+				const EWindwardCoalStage Stage = Next.Key;
+				FText Why;
+				Sim->CanSetCoalStage(Id, Stage, Why);
+				Actions.Add({ Next.Value, [Sim, Id, Stage]() { return Sim->SetCoalStage(Id, Stage); }, TEXT("Can't do that right now."), Why.ToString() });
+			}
 		}
 	}
 	if (R == EWindwardRole::CoalPlant && !Sim->IsRetrainingOpen() && Sim->GetRetrained() < Sim->RetrainedMax)
@@ -1399,7 +1435,7 @@ void AWindwardHUD::DrawConstruction(float S)
 		{
 			if (UnderConstruction.Contains(B.Id) && B.Data)
 			{
-				AddWorldText(Center, FString::Printf(TEXT("%s built!"), *B.Data->DisplayName.ToString()), ColGood);
+				AddWorldText(Center, B.Data->Role == EWindwardRole::CoalPlant ? FString(TEXT("Coal site battery ready!")) : FString::Printf(TEXT("%s built!"), *B.Data->DisplayName.ToString()), ColGood);
 			}
 			continue;
 		}

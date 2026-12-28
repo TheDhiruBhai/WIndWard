@@ -969,13 +969,7 @@ void ACityPlayerController::DemoCleanEnergy()
 	}
 	const bool bSolarPlaced = PlaceOnFreeRoadSide(SolarData);
 
-	for (const FWindwardBuilding& B : Simulation->GetAllBuildings())
-	{
-		if (B.Data && B.Data->Role == EWindwardRole::CoalPlant && B.bOpen)
-		{
-			Simulation->SetCoalPlantOpen(B.Id, false);
-		}
-	}
+	Simulation->ForceCloseCoal();
 
 	ShowMessage(FString::Printf(TEXT("Clean energy demo: +%d Wind, +%d Solar, Coal closed."), WindPlaced, bSolarPlaced ? 1 : 0),
 		FColor(120, 240, 160));
@@ -1022,7 +1016,7 @@ void ACityPlayerController::UpdatePlumePreview()
 		if (Simulation->GetBuildingAt(HoveredCell, Hovered) && Hovered.Data && Hovered.Data->Pollution > 0.0f)
 		{
 			Simulation->PreviewPlumeOfBuilding(Hovered.Id, Cells, Values);
-			Key = FString::Printf(TEXT("B_%d_%d"), Hovered.Id, Hovered.bOpen ? 1 : 0);
+			Key = FString::Printf(TEXT("B_%d_%d"), Hovered.Id, static_cast<int32>(Hovered.CoalStage));
 		}
 	}
 	if (Cells.Num() == 0)
@@ -1156,7 +1150,11 @@ namespace
 		/** Borrow Amount. */
 		TakeLoan,
 		/** Take the Clean Islands Grant with Promise. */
-		ApplyForGrant
+		ApplyForGrant,
+		/** Move the coal plant on to CoalStage. */
+		SetCoalStage,
+		/** Open the retraining centre. */
+		OpenRetraining
 	};
 
 	/** One scripted action, done at the start of Month (1 = the first month). With bRetry it is tried again every month until it works. */
@@ -1171,6 +1169,7 @@ namespace
 		EWindwardGrantPromise Promise = EWindwardGrantPromise::CleanPower;
 		EWindwardOwner Owner = EWindwardOwner::Town;
 		bool bRetry = false;
+		EWindwardCoalStage CoalStage = EWindwardCoalStage::Open;
 	};
 
 	struct FEconPlan
@@ -1190,6 +1189,7 @@ namespace
 		const FEconStep BorrowForShares{ .Month = 3, .Action = EEconAction::TakeLoan, .Amount = 1000 };
 		const FEconStep SharesTurbine{ .Month = 3, .Action = EEconAction::PlaceAwayFromHomes, .Building = TEXT("DA_CommunityWind"), .Owner = EWindwardOwner::Community, .bRetry = true };
 		const FEconStep Grant{ .Month = 6, .Action = EEconAction::ApplyForGrant, .Promise = EWindwardGrantPromise::CleanPower };
+		auto Coal = [](int32 Month, EWindwardCoalStage Stage) { return FEconStep{ .Month = Month, .Action = EEconAction::SetCoalStage, .bRetry = true, .CoalStage = Stage }; };
 		static const TArray<FEconPlan> Plans = {
 			{ TEXT("Nothing"), {} },
 			{ TEXT("WindTest"), {
@@ -1206,6 +1206,17 @@ namespace
 			{ TEXT("GrantKept"), { Borrow, Turbine, Grant } },
 			{ TEXT("DevTurbine"), { DevTurbine } },
 			{ TEXT("SharesTurbine"), { BorrowForShares, SharesTurbine } },
+			{ TEXT("CloseCoal"), {
+				{ .Month = 3, .Action = EEconAction::TakeLoan, .Amount = 4000, .bRetry = true },
+				{ .Month = 3, .Action = EEconAction::PlaceAwayFromHomes, .Building = TEXT("DA_CommunityWind"), .bRetry = true },
+				{ .Month = 6, .Action = EEconAction::ApplyForGrant, .Promise = EWindwardGrantPromise::CoalClosed, .bRetry = true },
+				{ .Month = 8, .Action = EEconAction::PlaceAwayFromHomes, .Building = TEXT("DA_Battery"), .bRetry = true },
+				Coal(8, EWindwardCoalStage::Announced),
+				{ .Month = 9, .Action = EEconAction::OpenRetraining, .bRetry = true },
+				Coal(14, EWindwardCoalStage::BackupOnly),
+				Coal(20, EWindwardCoalStage::Closed),
+				Coal(21, EWindwardCoalStage::Repurposed),
+			} },
 		};
 		return Plans;
 	}
@@ -1257,6 +1268,21 @@ namespace
 				return bLoan ? Sim.TakeLoan(Step.Amount) : Sim.ApplyForGrant(Step.Promise);
 			}
 			LogFailure(FString::Printf(TEXT("no %s: %s"), bLoan ? TEXT("loan") : TEXT("grant"), *Why.ToString()));
+			return false;
+		}
+		if (Step.Action == EEconAction::SetCoalStage || Step.Action == EEconAction::OpenRetraining)
+		{
+			const TArray<FWindwardBuilding> All = Sim.GetAllBuildings();
+			const FWindwardBuilding* Plant = All.FindByPredicate([](const FWindwardBuilding& B) { return B.Data && B.Data->Role == EWindwardRole::CoalPlant; });
+			const int32 PlantId = Plant ? Plant->Id : INDEX_NONE;
+			const bool bStage = Step.Action == EEconAction::SetCoalStage;
+			if (bStage ? Sim.SetCoalStage(PlantId, Step.CoalStage) : Sim.OpenRetraining())
+			{
+				return true;
+			}
+			FText Why;
+			bStage ? Sim.CanSetCoalStage(PlantId, Step.CoalStage, Why) : Sim.CanOpenRetraining(Why);
+			LogFailure(FString::Printf(TEXT("no %s: %s"), bStage ? TEXT("coal stage") : TEXT("retraining"), *Why.ToString()));
 			return false;
 		}
 		const TObjectPtr<UWindwardBuildingData>* Found = BuildMenu.FindByPredicate(

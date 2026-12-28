@@ -197,8 +197,8 @@ public:
 	UFUNCTION(Exec, BlueprintCallable, Category = "Windward")
 	void ResetDemoTown();
 
-	/** F10: places 2 wind turbines and 1 solar plant and closes the coal plant. */
-	UFUNCTION(BlueprintCallable, Category = "Windward")
+	/** F10, or DemoCleanEnergy in the console: places 2 wind turbines and 1 solar plant and closes the coal plant by force. */
+	UFUNCTION(Exec, BlueprintCallable, Category = "Windward")
 	void DemoCleanEnergy();
 
 protected:
