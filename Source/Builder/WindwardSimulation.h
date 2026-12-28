@@ -53,6 +53,23 @@ enum class EWindwardTariff : uint8
 	FullCost UMETA(DisplayName = "Full cost")
 };
 
+/** What the town promises in return for the Clean Islands Grant. */
+UENUM(BlueprintType)
+enum class EWindwardGrantPromise : uint8
+{
+	CleanPower UMETA(DisplayName = "Clean power"),
+	CoalClosed UMETA(DisplayName = "Coal closed")
+};
+
+UENUM(BlueprintType)
+enum class EWindwardGrantStatus : uint8
+{
+	NotTaken UMETA(DisplayName = "Not taken"),
+	Active,
+	Kept,
+	Missed
+};
+
 /** One line of a home's "Why is Happiness X?" breakdown. */
 USTRUCT(BlueprintType)
 struct FWindwardHappinessFactor
@@ -251,6 +268,8 @@ struct FWindwardMonthReport
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 People = 0;
 	/** Simulated hours with a blackout somewhere in town (a month has 24, the first one 16). */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 BlackoutHours = 0;
+	/** Green loan still owed after this month's payment. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") float LoanOwed = 0.0f;
 };
 
 /** One kind of income or cost in a month. */
@@ -530,6 +549,53 @@ public:
 	/** Monthly upkeep = build cost / this. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money", meta = (ClampMin = "1"))
 	float UpkeepDivisor = 200.0f;
+
+	/** The most the town can owe on the green loan at once. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Loan", meta = (ClampMin = "0"))
+	int32 LoanMaxOwed = 4000;
+
+	/** 0.05 = 5% a year, charged monthly on what is still owed. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Loan", meta = (ClampMin = "0"))
+	float LoanInterestPerYear = 0.05f;
+
+	/** Equal monthly payments, starting the month after borrowing. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Loan", meta = (ClampMin = "1"))
+	int32 LoanPayments = 48;
+
+	/** Coins the Borrow and Repay buttons in the Town Hall panel move at a time. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Loan", meta = (ClampMin = "1"))
+	int32 LoanButtonAmount = 1000;
+
+	/** The Clean Islands Grant can be taken from this month on (1 = the first month). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Grant", meta = (ClampMin = "1"))
+	int32 GrantOpensInMonth = 6;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Grant", meta = (ClampMin = "0"))
+	int32 GrantAmount = 3000;
+
+	/** Coins to pay back if the promise is missed. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Grant", meta = (ClampMin = "0"))
+	int32 GrantClawback = 1500;
+
+	/** Coins the town must have in hand to apply. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Grant", meta = (ClampMin = "0"))
+	int32 GrantMinMoney = 600;
+
+	/** GetPublicBacking() needed to apply. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Grant", meta = (ClampMin = "0", ClampMax = "100"))
+	float GrantMinBacking = 45.0f;
+
+	/** Clean power promise: this average share (%)... */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Grant", meta = (ClampMin = "0", ClampMax = "100"))
+	float GrantCleanTarget = 50.0f;
+
+	/** ...over this many full months. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Grant", meta = (ClampMin = "1", ClampMax = "12"))
+	int32 GrantCleanMonths = 3;
+
+	/** Months to keep the promise. The last month of the game is the latest deadline. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Grant", meta = (ClampMin = "1"))
+	int32 GrantDeadlineMonths = 24;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Money")
 	int32 RoadCostPerCell = 5;
@@ -834,6 +900,60 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Windward|Money")
 	float GetTariffPrice(EWindwardTariff ForTariff) const;
 
+	// ================= Green loan =================
+	/** False if this amount can't be borrowed now; OutReason says why. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Loan")
+	bool CanTakeLoan(int32 Amount, FText& OutReason) const;
+
+	/** Borrows Amount. It adds to the one balance and to the monthly payment, which starts next month. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Loan")
+	bool TakeLoan(int32 Amount);
+
+	/** False if this amount can't be repaid now; OutReason says why. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Loan")
+	bool CanRepayLoan(int32 Amount, FText& OutReason) const;
+
+	/** Pays back early (never more than is owed) and lowers the monthly payment in proportion. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Loan")
+	bool RepayLoan(int32 Amount);
+
+	/** Coins RepayLoan(Amount) would take: Amount, or the whole debt if that is less. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Loan")
+	int32 GetLoanRepayCost(int32 Amount) const;
+
+	UFUNCTION(BlueprintPure, Category = "Windward|Loan")
+	float GetLoanOwed() const { return static_cast<float>(LoanOwed); }
+
+	UFUNCTION(BlueprintPure, Category = "Windward|Loan")
+	float GetLoanPayment() const { return static_cast<float>(LoanPayment); }
+
+	// ================= Clean Islands Grant =================
+	/** How much the public supports the town's plans (0-100). Returns Happiness until districts exist. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Grant")
+	float GetPublicBacking() const { return Metrics.Happiness; }
+
+	/** False if the grant can't be taken with this promise now; OutReason says why. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Grant")
+	bool CanApplyForGrant(EWindwardGrantPromise Promise, FText& OutReason) const;
+
+	UFUNCTION(BlueprintCallable, Category = "Windward|Grant")
+	bool ApplyForGrant(EWindwardGrantPromise Promise);
+
+	UFUNCTION(BlueprintPure, Category = "Windward|Grant")
+	EWindwardGrantStatus GetGrantStatus() const { return GrantStatus; }
+
+	/** Only means something once the grant is taken. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Grant")
+	EWindwardGrantPromise GetGrantPromise() const { return GrantPromise; }
+
+	/** The promise is checked for the last time at the end of this month (1 = the first month). 0 = grant not taken. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Grant")
+	int32 GetGrantDeadlineMonth() const { return GrantDeadlineMonth; }
+
+	/** Clean share (0-100) that counts for the clean power promise. 0 until enough full months exist. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Grant")
+	float GetGrantCleanPercent() const;
+
 	// ================= Building =================
 	/** Returns true if it fits. OutReason is the one-line message for the placement preview. */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
@@ -987,6 +1107,13 @@ private:
 	void CheckCarbonBudget();
 	/** Counts months past the debt limit and shows the warnings. Called once a month. */
 	void UpdateBankruptcy();
+	/** Adds a month's interest, takes the payment off the balance and returns the coins to pay. Called once a month. */
+	int32 StepLoan();
+	void ClearLoan();
+	/** True if the town itself closed every coal plant. A climate emergency closure does not count. */
+	bool IsCoalClosedByTown() const;
+	/** Month-end check of the grant promise. Must run before the month's ledger closes. */
+	void CheckGrantPromise();
 	/** Clean share (0-100) of all power used in the last full months, up to MaxMonths or as many as exist. */
 	float AverageCleanPercent(int32 MaxMonths) const;
 	/** The same for the milestones: 0 until CleanMilestoneMonths full months exist. */
@@ -1143,6 +1270,28 @@ private:
 	uint32 WeatherSeed = 1;
 	FWindwardMonthReport LastMonthReport;
 	EWindwardTariff Tariff = EWindwardTariff::Fair;
+
+	// Green loan. The first two include what was borrowed this month; the "New" ones are only that part,
+	// which has no interest or payment until next month. Properties, so "getall" can show them in tests.
+	UPROPERTY()
+	double LoanOwed = 0.0;
+	UPROPERTY()
+	double LoanPayment = 0.0;
+	UPROPERTY()
+	double LoanOwedNew = 0.0;
+	UPROPERTY()
+	double LoanPaymentNew = 0.0;
+	/** Part of a coin not paid yet (or paid too early), because the ledger uses whole coins. */
+	UPROPERTY()
+	double LoanCoinCarry = 0.0;
+
+	UPROPERTY()
+	EWindwardGrantStatus GrantStatus = EWindwardGrantStatus::NotTaken;
+	UPROPERTY()
+	EWindwardGrantPromise GrantPromise = EWindwardGrantPromise::CleanPower;
+	UPROPERTY()
+	int32 GrantDeadlineMonth = 0;
+
 	UPROPERTY()
 	FWindwardLedger CurrentLedger;
 	/** Finished months, oldest first, at most LedgerMonthsKept. */

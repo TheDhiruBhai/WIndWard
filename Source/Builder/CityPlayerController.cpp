@@ -1138,7 +1138,11 @@ namespace
 		/** Buy Building and put it on the first free spot whose noise reaches no home. */
 		PlaceAwayFromHomes,
 		/** Change the power price to Tariff. */
-		SetTariff
+		SetTariff,
+		/** Borrow Amount. */
+		TakeLoan,
+		/** Take the Clean Islands Grant with Promise. */
+		ApplyForGrant
 	};
 
 	/** One scripted action, done at the start of Month (1 = the first month). */
@@ -1149,6 +1153,8 @@ namespace
 		/** Data Asset name from the build menu. */
 		const TCHAR* Building = nullptr;
 		EWindwardTariff Tariff = EWindwardTariff::Fair;
+		int32 Amount = 0;
+		EWindwardGrantPromise Promise = EWindwardGrantPromise::CleanPower;
 	};
 
 	struct FEconPlan
@@ -1162,6 +1168,9 @@ namespace
 	/** The plans WindwardEconTest can run. Add a plan or a step here. */
 	const TArray<FEconPlan>& GetEconPlans()
 	{
+		const FEconStep Borrow{ .Month = 3, .Action = EEconAction::TakeLoan, .Amount = 4000 };
+		const FEconStep Turbine{ .Month = 3, .Action = EEconAction::PlaceAwayFromHomes, .Building = TEXT("DA_CommunityWind") };
+		const FEconStep Grant{ .Month = 6, .Action = EEconAction::ApplyForGrant, .Promise = EWindwardGrantPromise::CleanPower };
 		static const TArray<FEconPlan> Plans = {
 			{ TEXT("Nothing"), {} },
 			{ TEXT("WindTest"), {
@@ -1173,6 +1182,9 @@ namespace
 			{ TEXT("FullCost"), {
 				{ 1, EEconAction::SetTariff, nullptr, EWindwardTariff::FullCost },
 			} },
+			{ TEXT("OneTurbine"), { Borrow, Turbine } },
+			{ TEXT("GrantMissed"), { Grant } },
+			{ TEXT("GrantKept"), { Borrow, Turbine, Grant } },
 		};
 		return Plans;
 	}
@@ -1202,6 +1214,17 @@ namespace
 		{
 			Sim.SetTariff(Step.Tariff);
 			return true;
+		}
+		if (Step.Action == EEconAction::TakeLoan || Step.Action == EEconAction::ApplyForGrant)
+		{
+			const bool bLoan = Step.Action == EEconAction::TakeLoan;
+			FText Why;
+			if (bLoan ? Sim.CanTakeLoan(Step.Amount, Why) : Sim.CanApplyForGrant(Step.Promise, Why))
+			{
+				return bLoan ? Sim.TakeLoan(Step.Amount) : Sim.ApplyForGrant(Step.Promise);
+			}
+			UE_LOG(LogTemp, Error, TEXT("WindwardEconTest: month %d, no %s: %s"), Step.Month, bLoan ? TEXT("loan") : TEXT("grant"), *Why.ToString());
+			return false;
 		}
 		const TObjectPtr<UWindwardBuildingData>* Found = BuildMenu.FindByPredicate(
 			[&Step](const TObjectPtr<UWindwardBuildingData>& D) { return D && D->GetName() == Step.Building; });
@@ -1271,7 +1294,7 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed)
 	Simulation->StartingMoney = NormalStartingMoney;
 
 	const FIntPoint GridSize(GridManager->GridSizeX, GridManager->GridSizeY);
-	FString Csv = TEXT("Month,Wind,Money,Net,CleanPercent,CO2Total,DemandMWh,CoalMWh,CleanMWh,Happiness,Workers,Employed,People,BlackoutHours,SoldMWh\n");
+	FString Csv = TEXT("Month,Wind,Money,Net,CleanPercent,CO2Total,DemandMWh,CoalMWh,CleanMWh,Happiness,Workers,Employed,People,BlackoutHours,SoldMWh,LoanOwed\n");
 	FString LedgerCsv = TEXT("Month,Key,Amount,OneOff\n");
 	int32 Rows = 0;
 	int32 FailedSteps = 0;
@@ -1289,8 +1312,8 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed)
 			break;
 		}
 		const FWindwardMonthReport R = Simulation->GetLastMonthReport();
-		Csv += FString::Printf(TEXT("%d,%s,%d,%d,%.1f,%.2f,%.2f,%.2f,%.2f,%.1f,%d,%d,%d,%d,%.2f\n"), R.Month, EconWindName(R.Wind), R.Money, R.Net,
-			R.CleanPercent, R.CO2TotalTonnes, R.DemandMWh, R.CoalMWh, R.CleanMWh, R.Happiness, R.Workers, R.Employed, R.People, R.BlackoutHours, R.SoldMWh);
+		Csv += FString::Printf(TEXT("%d,%s,%d,%d,%.1f,%.2f,%.2f,%.2f,%.2f,%.1f,%d,%d,%d,%d,%.2f,%.2f\n"), R.Month, EconWindName(R.Wind), R.Money, R.Net,
+			R.CleanPercent, R.CO2TotalTonnes, R.DemandMWh, R.CoalMWh, R.CleanMWh, R.Happiness, R.Workers, R.Employed, R.People, R.BlackoutHours, R.SoldMWh, R.LoanOwed);
 		const FWindwardLedger Ledger = Simulation->GetLastLedger();
 		for (const FWindwardLedgerLine& L : Ledger.Lines)
 		{

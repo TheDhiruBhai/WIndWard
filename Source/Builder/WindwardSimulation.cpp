@@ -204,6 +204,10 @@ void AWindwardSimulation::StartNewGame()
 	CurrentLedger = FWindwardLedger();
 	CurrentLedger.Month = 1;
 	Tariff = EWindwardTariff::Fair;
+	ClearLoan();
+	GrantStatus = EWindwardGrantStatus::NotTaken;
+	GrantPromise = EWindwardGrantPromise::CleanPower;
+	GrantDeadlineMonth = 0;
 	MonthDemandKWh = 0.0f;
 	MonthUsedKWh = 0.0f;
 	MonthCleanKWh = 0.0f;
@@ -1026,6 +1030,8 @@ void AWindwardSimulation::StepMonth()
 	}
 	const int32 MarketIncome = Metrics.Market != EWindwardMarketState::Empty ? HomesInMarketRing * MarketIncomePerHomeInRing : 0;
 	Income += MarketIncome;
+	const int32 LoanPaid = StepLoan();
+	Costs += LoanPaid;
 	Metrics.LastMonthNet = FMath::RoundToInt(Income - Costs);
 
 	// Each line is rounded on its own, so the largest one takes any difference from the rounded net.
@@ -1036,6 +1042,7 @@ void AWindwardSimulation::StepMonth()
 		{ TEXT("Market"), LOCTEXT("LedgerMarket", "Market"), MarketIncome, false },
 		{ TEXT("CoalFuel"), LOCTEXT("LedgerCoalFuel", "Coal fuel"), -FMath::RoundToInt(CoalFuel), false },
 		{ TEXT("Upkeep"), LOCTEXT("LedgerUpkeep", "Upkeep"), -FMath::RoundToInt(Upkeep), false },
+		{ TEXT("LoanPayment"), LOCTEXT("LedgerLoanPayment", "Loan payment"), -LoanPaid, false },
 	};
 	int32 LineSum = 0;
 	FWindwardLedgerLine* Largest = &MonthLines[0];
@@ -1052,6 +1059,8 @@ void AWindwardSimulation::StepMonth()
 	{
 		AddLedger(Line.Key, Line.Label, Line.Amount, Line.bOneOff);
 	}
+
+	CheckGrantPromise();
 
 	// Close this month's ledger and start the next one.
 	CurrentLedger.Net = Metrics.LastMonthNet;
@@ -1084,6 +1093,7 @@ void AWindwardSimulation::StepMonth()
 	LastMonthReport.Employed = Metrics.Employed;
 	LastMonthReport.People = Metrics.Population;
 	LastMonthReport.BlackoutHours = MonthBlackoutHours;
+	LastMonthReport.LoanOwed = static_cast<float>(LoanOwed);
 
 	// ----- Market -----
 	const EWindwardMarketState NewMarket = Metrics.Happiness < MarketPartlyOpenAt ? EWindwardMarketState::Empty
@@ -2044,6 +2054,215 @@ float AWindwardSimulation::GetTariffPrice(EWindwardTariff ForTariff) const
 	case EWindwardTariff::Cheap:    return CheapPricePerMWh;
 	case EWindwardTariff::FullCost: return FullCostPricePerMWh;
 	default:                        return FairPricePerMWh;
+	}
+}
+
+// ============================================================ Green loan and Clean Islands Grant
+
+bool AWindwardSimulation::CanTakeLoan(int32 Amount, FText& OutReason) const
+{
+	if (bGameOver)
+	{
+		OutReason = LOCTEXT("LoanGameOver", "The game is over.");
+		return false;
+	}
+	if (Amount <= 0 || LoanOwed + Amount > LoanMaxOwed)
+	{
+		OutReason = FText::Format(LOCTEXT("LoanMax", "You can owe {0} at most."), FText::AsNumber(LoanMaxOwed));
+		return false;
+	}
+	OutReason = FText::GetEmpty();
+	return true;
+}
+
+bool AWindwardSimulation::TakeLoan(int32 Amount)
+{
+	FText Reason;
+	if (!CanTakeLoan(Amount, Reason))
+	{
+		return false;
+	}
+	const double Rate = LoanInterestPerYear / 12.0;
+	const int32 Payments = FMath::Max(1, LoanPayments);
+	const double Payment = Rate > 0.0 ? Amount * Rate / (1.0 - FMath::Pow(1.0 + Rate, -static_cast<double>(Payments))) : static_cast<double>(Amount) / Payments;
+	LoanOwed += Amount;
+	LoanOwedNew += Amount;
+	LoanPayment += Payment;
+	LoanPaymentNew += Payment;
+	AddLedger(TEXT("Loan"), LOCTEXT("LedgerLoan", "Green loan"), Amount, true);
+	return true;
+}
+
+int32 AWindwardSimulation::GetLoanRepayCost(int32 Amount) const
+{
+	return FMath::Clamp(Amount, 0, static_cast<int32>(FMath::RoundToInt(LoanOwed)));
+}
+
+bool AWindwardSimulation::CanRepayLoan(int32 Amount, FText& OutReason) const
+{
+	const int32 Cost = GetLoanRepayCost(Amount);
+	if (bGameOver)
+	{
+		OutReason = LOCTEXT("RepayGameOver", "The game is over.");
+		return false;
+	}
+	if (Cost <= 0)
+	{
+		OutReason = LOCTEXT("RepayNothing", "Nothing to repay.");
+		return false;
+	}
+	if (Metrics.Money < Cost)
+	{
+		OutReason = LOCTEXT("RepayNoMoney", "Not enough money.");
+		return false;
+	}
+	OutReason = FText::GetEmpty();
+	return true;
+}
+
+bool AWindwardSimulation::RepayLoan(int32 Amount)
+{
+	FText Reason;
+	const int32 Cost = GetLoanRepayCost(Amount);
+	if (!CanRepayLoan(Amount, Reason) || !TrySpend(Cost, TEXT("LoanRepaid"), LOCTEXT("LedgerLoanRepaid", "Loan repaid early")))
+	{
+		return false;
+	}
+	if (LoanOwed - Cost < 0.5)
+	{
+		// Less than half a coin left: paid off.
+		ClearLoan();
+		return true;
+	}
+	const double Left = (LoanOwed - Cost) / LoanOwed;
+	LoanOwed *= Left;
+	LoanOwedNew *= Left;
+	LoanPayment *= Left;
+	LoanPaymentNew *= Left;
+	return true;
+}
+
+int32 AWindwardSimulation::StepLoan()
+{
+	// Only what was owed before this month has interest and a payment; the rest starts next month.
+	const double OldOwed = (LoanOwed - LoanOwedNew) * (1.0 + LoanInterestPerYear / 12.0);
+	const double Due = FMath::Min(LoanPayment - LoanPaymentNew + LoanCoinCarry, OldOwed);
+	const int32 Paid = FMath::Max(0, static_cast<int32>(FMath::RoundToInt(Due)));
+	LoanCoinCarry = Due - Paid;
+	LoanOwed = OldOwed - Paid + LoanOwedNew;
+	if (OldOwed - Paid < 0.5)
+	{
+		// The old part is paid off, so only this month's borrowing (if any) is left.
+		LoanOwed = LoanOwedNew;
+		LoanPayment = LoanPaymentNew;
+		LoanCoinCarry = 0.0;
+	}
+	LoanOwedNew = 0.0;
+	LoanPaymentNew = 0.0;
+	return Paid;
+}
+
+void AWindwardSimulation::ClearLoan()
+{
+	LoanOwed = 0.0;
+	LoanPayment = 0.0;
+	LoanOwedNew = 0.0;
+	LoanPaymentNew = 0.0;
+	LoanCoinCarry = 0.0;
+}
+
+float AWindwardSimulation::GetGrantCleanPercent() const
+{
+	return CleanMonths.Num() >= GrantCleanMonths ? AverageCleanPercent(GrantCleanMonths) : 0.0f;
+}
+
+bool AWindwardSimulation::IsCoalClosedByTown() const
+{
+	bool bAnyCoal = false;
+	for (const FWindwardBuilding& B : Buildings)
+	{
+		if (B.Data && B.Data->Role == EWindwardRole::CoalPlant)
+		{
+			if (B.bOpen || B.bClosedByEmergency)
+			{
+				return false;
+			}
+			bAnyCoal = true;
+		}
+	}
+	return bAnyCoal;
+}
+
+bool AWindwardSimulation::CanApplyForGrant(EWindwardGrantPromise Promise, FText& OutReason) const
+{
+	if (GrantStatus != EWindwardGrantStatus::NotTaken)
+	{
+		OutReason = LOCTEXT("GrantOnce", "Only one grant a term.");
+		return false;
+	}
+	if (bGameOver)
+	{
+		OutReason = LOCTEXT("GrantGameOver", "The game is over.");
+		return false;
+	}
+	if (CurrentLedger.Month < GrantOpensInMonth)
+	{
+		OutReason = FText::Format(LOCTEXT("GrantNotOpen", "Opens in month {0}."), GrantOpensInMonth);
+		return false;
+	}
+	if (Metrics.Money < GrantMinMoney)
+	{
+		OutReason = FText::Format(LOCTEXT("GrantMoney", "Needs {0} coins in hand."), GrantMinMoney);
+		return false;
+	}
+	if (GetPublicBacking() < GrantMinBacking)
+	{
+		OutReason = FText::Format(LOCTEXT("GrantBacking", "Needs public backing of {0} (now {1})."),
+			FMath::CeilToInt(GrantMinBacking), FMath::FloorToInt(GetPublicBacking()));
+		return false;
+	}
+	if (Promise == EWindwardGrantPromise::CoalClosed && !IsCoalClosedByTown()
+		&& !Buildings.ContainsByPredicate([](const FWindwardBuilding& B) { return B.Data && B.Data->Role == EWindwardRole::CoalPlant && B.bOpen; }))
+	{
+		// No plant, or the climate emergency closed it: this promise could never be kept.
+		OutReason = LOCTEXT("GrantNoCoal", "No coal plant left to close.");
+		return false;
+	}
+	OutReason = FText::GetEmpty();
+	return true;
+}
+
+bool AWindwardSimulation::ApplyForGrant(EWindwardGrantPromise Promise)
+{
+	FText Reason;
+	if (!CanApplyForGrant(Promise, Reason))
+	{
+		return false;
+	}
+	GrantStatus = EWindwardGrantStatus::Active;
+	GrantPromise = Promise;
+	GrantDeadlineMonth = FMath::Min(CurrentLedger.Month + GrantDeadlineMonths, (EndYear - StartYear + 1) * 12);
+	AddLedger(TEXT("Grant"), LOCTEXT("LedgerGrant", "Clean Islands Grant"), GrantAmount, true);
+	return true;
+}
+
+void AWindwardSimulation::CheckGrantPromise()
+{
+	if (GrantStatus != EWindwardGrantStatus::Active)
+	{
+		return;
+	}
+	const bool bKept = GrantPromise == EWindwardGrantPromise::CoalClosed ? IsCoalClosedByTown() : GetGrantCleanPercent() >= GrantCleanTarget;
+	if (bKept)
+	{
+		GrantStatus = EWindwardGrantStatus::Kept;
+		Say(TEXT("Clean Islands Grant"), TEXT("You kept your promise. The grant is yours to keep."), NAME_None);
+	}
+	else if (CurrentLedger.Month >= GrantDeadlineMonth)
+	{
+		GrantStatus = EWindwardGrantStatus::Missed;
+		AddLedger(TEXT("GrantClawback"), LOCTEXT("LedgerGrantClawback", "Grant paid back"), -GrantClawback, true);
+		Say(TEXT("Clean Islands Grant"), *FString::Printf(TEXT("The promise was not kept in time. The town paid back %d coins."), GrantClawback), NAME_None);
 	}
 }
 

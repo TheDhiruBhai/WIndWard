@@ -362,7 +362,7 @@ void AWindwardHUD::DrawTopBar(float S)
 	DrawCard(X, CY, CW, CH, FString::Printf(TEXT("MONEY   %+d/mo"), M.LastMonthNet), Thousands(Money),
 		M.Money >= 0 ? ColText : ColBad, -1.0f, ColText, 0.0f, -1, S);
 	AddButton(X, CY, CW, CH, [this]() { ToggleTownHallPanel(); });
-	Tip(X, CW, TEXT("Money. Income: electricity sales, taxes from employed workers, and industry. Costs: coal fuel (rises every year) and upkeep of what you built. Blackouts cut sales and industry income. Click or press M for the Town Hall and the power price."));
+	Tip(X, CW, TEXT("Money. Income: electricity sales, taxes from employed workers, and industry. Costs: coal fuel (rises every year), upkeep of what you built, and loan payments. Blackouts cut sales and industry income. Click or press M for the Town Hall: power price, loan and grant."));
 	X += CW + Gap;
 
 	const int32 People = FMath::RoundToInt(Roll(TEXT("People"), static_cast<float>(M.Population)));
@@ -1030,7 +1030,8 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	UFont* Small = GEngine->GetSmallFont();
 
 	struct FRow { FString Label; FString Value; FLinearColor Color; };
-	struct FAction { FString Label; TFunction<void()> OnClick; bool bActive = false; };
+	/** Blocked = why the button can't be used now (empty = it can). Shown under the buttons. */
+	struct FAction { FString Label; TFunction<void()> OnClick; bool bActive = false; FString Blocked; };
 	/** To add a feature to this panel, add a section, or add rows and buttons to one below. A section's buttons share one line. */
 	struct FSection { FString Title; FString EmptyText; TArray<FRow> Rows; TArray<FAction> Actions; };
 
@@ -1050,7 +1051,7 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	FSection Total{ TEXT("TOTAL") };
 	Total.Rows.Add(LedgerRow(TEXT("Income minus costs"), Last.Net));
 
-	FSection OneOffs{ FString::Printf(TEXT("ONE-OFF SPENDING SO FAR, %s"), *MonthLabel(Current.Month).ToUpper()), TEXT("Nothing yet") };
+	FSection OneOffs{ FString::Printf(TEXT("ONE-OFF MONEY SO FAR, %s"), *MonthLabel(Current.Month).ToUpper()), TEXT("Nothing yet") };
 	int32 OneOffSum = 0;
 	for (const FWindwardLedgerLine& L : Current.Lines)
 	{
@@ -1065,12 +1066,13 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 		OneOffs.Rows.Add(LedgerRow(TEXT("Together"), OneOffSum));
 	}
 
-	TArray<FSection> Sections;
+	/** Left: the money ledger. Right: decisions. */
+	TArray<FSection> Columns[2];
 	if (Last.Month > 0)
 	{
-		Sections = { Income, Costs, Total };
+		Columns[0] = { Income, Costs, Total };
 	}
-	Sections.Add(OneOffs);
+	Columns[0].Add(OneOffs);
 
 	FSection Price{ TEXT("POWER PRICE, COINS PER MWH") };
 	Price.Rows.Add({ TEXT("Sold last month"),
@@ -1084,15 +1086,93 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	AddPrice(TEXT("Cheap"), EWindwardTariff::Cheap);
 	AddPrice(TEXT("Fair"), EWindwardTariff::Fair);
 	AddPrice(TEXT("Full cost"), EWindwardTariff::FullCost);
-	Sections.Add(Price);
+	Columns[1].Add(Price);
 
-	const float Pad = 16.0f * S, HeadH = 24.0f * S, RowH = 20.0f * S, BtnH = 28.0f * S, SecGap = 12.0f * S;
-	const float PW = 420.0f * S;
-	float PH = 76.0f * S + Pad;
-	for (const FSection& Sec : Sections)
+	FSection Loan{ FString::Printf(TEXT("GREEN LOAN, %s%% A YEAR"), *FString::SanitizeFloat(FMath::RoundToFloat(Sim->LoanInterestPerYear * 1000.0f) / 10.0f, 0)) };
+	Loan.Rows.Add({ TEXT("Owed"), Thousands(FMath::RoundToInt(Sim->GetLoanOwed())), ColText });
+	Loan.Rows.Add({ TEXT("Monthly payment"), FString::Printf(TEXT("%.2f"), Sim->GetLoanPayment()), ColText });
 	{
-		PH += HeadH + FMath::Max(1, Sec.Rows.Num()) * RowH + (Sec.Actions.Num() > 0 ? BtnH + 4.0f * S : 0.0f) + SecGap;
+		const int32 Step = Sim->LoanButtonAmount;
+		const int32 RepayCost = Sim->GetLoanRepayCost(Step);
+		FText Why;
+		Sim->CanTakeLoan(Step, Why);
+		Loan.Actions.Add({ FString::Printf(TEXT("Borrow %d"), Step), [Sim, Step]() { Sim->TakeLoan(Step); }, false, Why.ToString() });
+		Sim->CanRepayLoan(Step, Why);
+		Loan.Actions.Add({ FString::Printf(TEXT("Repay %d"), RepayCost > 0 ? RepayCost : Step), [Sim, Step]() { Sim->RepayLoan(Step); }, false, Why.ToString() });
 	}
+	Columns[1].Add(Loan);
+
+	FSection Grant{ FString::Printf(TEXT("CLEAN ISLANDS GRANT, %d COINS"), Sim->GrantAmount) };
+	const EWindwardGrantStatus GrantStatus = Sim->GetGrantStatus();
+	const bool bGrantTaken = GrantStatus != EWindwardGrantStatus::NotTaken;
+	const FString CleanName = FString::Printf(TEXT("%.0f%% clean power"), Sim->GrantCleanTarget);
+	const FString CoalName = TEXT("Coal closed");
+	switch (GrantStatus)
+	{
+	case EWindwardGrantStatus::Active: Grant.Rows.Add({ TEXT("Status"), TEXT("Promise made"), ColWarn }); break;
+	case EWindwardGrantStatus::Kept:   Grant.Rows.Add({ TEXT("Status"), TEXT("Promise kept"), ColGood }); break;
+	case EWindwardGrantStatus::Missed: Grant.Rows.Add({ TEXT("Status"), FString::Printf(TEXT("Missed, %d paid back"), Sim->GrantClawback), ColBad }); break;
+	default:
+		Grant.Rows.Add({ TEXT("Status"), Current.Month < Sim->GrantOpensInMonth
+			? FString::Printf(TEXT("Opens %s"), *MonthLabel(Sim->GrantOpensInMonth)) : FString(TEXT("Not taken")), ColText });
+		break;
+	}
+	if (bGrantTaken)
+	{
+		const bool bClean = Sim->GetGrantPromise() == EWindwardGrantPromise::CleanPower;
+		Grant.Rows.Add({ TEXT("Promise"), !bClean ? CoalName : GrantStatus == EWindwardGrantStatus::Active
+			? FString::Printf(TEXT("%s (now %d%%)"), *CleanName, FMath::FloorToInt(Sim->GetGrantCleanPercent())) : CleanName, ColText });
+		Grant.Rows.Add({ TEXT("Deadline"), FString::Printf(TEXT("End of %s"), *MonthLabel(Sim->GetGrantDeadlineMonth())), ColText });
+	}
+	else
+	{
+		Grant.Rows.Add({ TEXT("Promise"), FString::Printf(TEXT("Pick one, pay back %d if missed"), Sim->GrantClawback), ColText });
+		Grant.Rows.Add({ TEXT("Deadline"), FString::Printf(TEXT("%d months, or the end of the term"), Sim->GrantDeadlineMonths), ColText });
+	}
+	auto AddPromise = [&Grant, Sim, bGrantTaken](const FString& Name, EWindwardGrantPromise P)
+	{
+		FText Why;
+		Sim->CanApplyForGrant(P, Why);
+		Grant.Actions.Add({ Name, [Sim, P]() { Sim->ApplyForGrant(P); }, bGrantTaken && Sim->GetGrantPromise() == P, Why.ToString() });
+	};
+	AddPromise(CleanName, EWindwardGrantPromise::CleanPower);
+	AddPromise(CoalName, EWindwardGrantPromise::CoalClosed);
+	Columns[1].Add(Grant);
+
+	/** One line for each blocked button, or a single line if every button has the same reason. */
+	auto BlockedLines = [](const FSection& Sec)
+	{
+		TArray<FString> Lines;
+		bool bAllSame = Sec.Actions.Num() > 0;
+		for (const FAction& Action : Sec.Actions)
+		{
+			bAllSame &= Action.Blocked == Sec.Actions[0].Blocked;
+			if (!Action.Blocked.IsEmpty())
+			{
+				Lines.Add(FString::Printf(TEXT("%s: %s"), *Action.Label, *Action.Blocked));
+			}
+		}
+		if (bAllSame && Lines.Num() > 0)
+		{
+			Lines = { Sec.Actions[0].Blocked };
+		}
+		return Lines;
+	};
+
+	const float Pad = 16.0f * S, HeadH = 24.0f * S, RowH = 20.0f * S, BtnH = 28.0f * S, SecGap = 12.0f * S, ColGap = 28.0f * S;
+	const float ColW = 388.0f * S;
+	const float PW = 2.0f * ColW + ColGap + 2.0f * Pad;
+	float ColumnsH = 0.0f;
+	for (const TArray<FSection>& Column : Columns)
+	{
+		float H = 0.0f;
+		for (const FSection& Sec : Column)
+		{
+			H += HeadH + FMath::Max(1, Sec.Rows.Num()) * RowH + (Sec.Actions.Num() > 0 ? BtnH + 4.0f * S : 0.0f) + BlockedLines(Sec).Num() * RowH + SecGap;
+		}
+		ColumnsH = FMath::Max(ColumnsH, H);
+	}
+	const float PH = 76.0f * S + Pad + ColumnsH;
 	const float PX = (Canvas->SizeX - PW) * 0.5f, PY = FMath::Max(80.0f * S, (Canvas->SizeY - PH) * 0.42f);
 	DrawPanel(PX, PY, PW, PH, FLinearColor(PanelColor.R, PanelColor.G, PanelColor.B, 0.95f));
 	DrawLabel(TEXT("TOWN HALL"), PX + Pad, PY + 14.0f * S, ColText, Small, 1.4f * S);
@@ -1101,45 +1181,60 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	DrawLabel(Last.Month > 0 ? FString::Printf(TEXT("Last month: %s"), *MonthLabel(Last.Month)) : FString(TEXT("The first month has not finished yet.")),
 		PX + Pad, PY + 44.0f * S, ColMuted, Small, S);
 
-	const float Right = PX + PW - Pad;
-	float Y = PY + 72.0f * S;
-	for (const FSection& Sec : Sections)
+	float X = PX + Pad;
+	for (const TArray<FSection>& Column : Columns)
 	{
-		DrawLabel(Sec.Title, PX + Pad, Y, AccentColor, Small, 0.9f * S);
-		DrawRect(ColTrack, PX + Pad, Y + 18.0f * S, PW - 2.0f * Pad, 1.0f);
-		Y += HeadH;
-		if (Sec.Rows.Num() == 0)
+		const float Right = X + ColW;
+		float Y = PY + 72.0f * S;
+		for (const FSection& Sec : Column)
 		{
-			DrawLabel(Sec.EmptyText, PX + Pad, Y, ColMuted, Small, S);
-			Y += RowH;
-		}
-		for (const FRow& Row : Sec.Rows)
-		{
-			float TW = 0.0f, TH = 0.0f;
-			GetTextSize(Row.Value, TW, TH, Small, S);
-			DrawLabel(Row.Label, PX + Pad, Y, ColText, Small, S);
-			DrawLabel(Row.Value, Right - TW, Y, Row.Color, Small, S);
-			Y += RowH;
-		}
-		if (Sec.Actions.Num() > 0)
-		{
-			const float BtnGap = 6.0f * S;
-			const float BtnW = (PW - 2.0f * Pad - (Sec.Actions.Num() - 1) * BtnGap) / Sec.Actions.Num();
-			float BX = PX + Pad;
-			for (const FAction& Action : Sec.Actions)
+			DrawLabel(Sec.Title, X, Y, AccentColor, Small, 0.9f * S);
+			DrawRect(ColTrack, X, Y + 18.0f * S, ColW, 1.0f);
+			Y += HeadH;
+			if (Sec.Rows.Num() == 0)
 			{
-				DrawRect(FLinearColor(1.0f, 1.0f, 1.0f, Action.bActive ? 0.22f : 0.08f), BX, Y, BtnW, BtnH);
-				if (Action.bActive)
-				{
-					DrawRect(AccentColor, BX, Y + BtnH - 3.0f * S, BtnW, 3.0f * S);
-				}
-				DrawLabel(Action.Label, BX + 10.0f * S, Y + 6.0f * S, Action.bActive ? ColText : ColMuted, Small, S);
-				AddButton(BX, Y, BtnW, BtnH, Action.OnClick);
-				BX += BtnW + BtnGap;
+				DrawLabel(Sec.EmptyText, X, Y, ColMuted, Small, S);
+				Y += RowH;
 			}
-			Y += BtnH + 4.0f * S;
+			for (const FRow& Row : Sec.Rows)
+			{
+				float TW = 0.0f, TH = 0.0f;
+				GetTextSize(Row.Value, TW, TH, Small, S);
+				DrawLabel(Row.Label, X, Y, ColText, Small, S);
+				DrawLabel(Row.Value, Right - TW, Y, Row.Color, Small, S);
+				Y += RowH;
+			}
+			if (Sec.Actions.Num() > 0)
+			{
+				const float BtnGap = 6.0f * S;
+				const float BtnW = (ColW - (Sec.Actions.Num() - 1) * BtnGap) / Sec.Actions.Num();
+				float BX = X;
+				for (const FAction& Action : Sec.Actions)
+				{
+					const bool bBlocked = !Action.Blocked.IsEmpty();
+					DrawRect(FLinearColor(1.0f, 1.0f, 1.0f, Action.bActive ? 0.22f : bBlocked ? 0.03f : 0.08f), BX, Y, BtnW, BtnH);
+					if (Action.bActive)
+					{
+						DrawRect(AccentColor, BX, Y + BtnH - 3.0f * S, BtnW, 3.0f * S);
+					}
+					DrawLabel(Action.Label, BX + 10.0f * S, Y + 6.0f * S, Action.bActive ? ColText
+						: bBlocked ? ColMuted * FLinearColor(1.0f, 1.0f, 1.0f, 0.5f) : ColMuted, Small, S);
+					if (!bBlocked)
+					{
+						AddButton(BX, Y, BtnW, BtnH, Action.OnClick);
+					}
+					BX += BtnW + BtnGap;
+				}
+				Y += BtnH + 4.0f * S;
+			}
+			for (const FString& Why : BlockedLines(Sec))
+			{
+				DrawLabel(Why, X, Y, ColWarn, Small, 0.9f * S);
+				Y += RowH;
+			}
+			Y += SecGap;
 		}
-		Y += SecGap;
+		X = Right + ColGap;
 	}
 }
 
