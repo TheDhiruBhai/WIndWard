@@ -15,6 +15,7 @@
 - Use Unreal MCP only for assets, levels and in-editor checks. Never open .uasset or .umap as text.
 - Do not start Play through Unreal MCP, it froze the editor. Test headless, or ask me to press Play.
 - Do not commit or push unless asked.
+- Commit messages contain only the text I give. No Co-Authored-By line.
 
 ## Commands
 Run from the repo root in Command Prompt. Close the Unreal Editor first.
