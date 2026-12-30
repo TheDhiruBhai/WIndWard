@@ -153,6 +153,18 @@ public:
 	UFUNCTION(Exec)
 	void WindwardEvent(FName Id, int32 Month);
 
+	/** Console test: WindwardPlace <Data Asset> <X> <Y> [Town|Community|Developer] places a building from the build menu, as a click would. */
+	UFUNCTION(Exec)
+	void WindwardPlace(const FString& Building, int32 X, int32 Y, const FString& ForOwner = TEXT("Town"));
+
+	/** Console test: WindwardWithdraw <Id> withdraws a project before building starts. WindwardPlace logs the id. */
+	UFUNCTION(Exec)
+	void WindwardWithdraw(int32 BuildingId);
+
+	/** Console test: WindwardPick <Button> picks a button (1 = the first) on the open event card. Without -unattended, WindwardSkip stops at cards. */
+	UFUNCTION(Exec)
+	void WindwardPick(int32 Button);
+
 	/** Console test: prints a patch of noise-generated terrain to the log (~ water, ^ hills, . land). */
 	UFUNCTION(Exec)
 	void WindwardTerrainSample(int32 OriginX = -40, int32 OriginY = -20);

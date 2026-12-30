@@ -212,6 +212,41 @@ struct FWindwardBuilding
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
 	int32 RaisingHoursLeft = 0;
 
+	/** It had to go through a planning consultation. Until building starts, it can be withdrawn. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	bool bConsulted = false;
+
+	/** Waiting for the district's answer, or for the player's answer to a petition. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	bool bInConsultation = false;
+
+	/** In-game hours until Support is checked. 0 = a petition waits for the player. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	int32 ConsultationHoursLeft = 0;
+
+	/** Approved, but a protest holds up the start for this many in-game hours. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	int32 ProtestHoursLeft = 0;
+
+	/** Coins the player paid when placing it. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	int32 PaidCost = 0;
+
+	/** Support its owner brought the district on approval. Lost again if the project is withdrawn. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	int32 OwnerSupport = 0;
+
+	/** Real maximum output (kW). The Data Asset's, unless this one was built smaller. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	float MaxOutputKW = 0.0f;
+
+	/** Happiness lost inside its noise ring. The Data Asset's, unless this one was built quieter. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	int32 NoisePenalty = 0;
+
+	/** Placed, but nobody builds yet. */
+	bool IsWaitingToStart() const { return bInConsultation || ProtestHoursLeft > 0 || RaisingHoursLeft > 0; }
+
 	/** Clean buildings: CO2 avoided so far by replacing coal power (tonnes). */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
 	float CO2SavedTonnes = 0.0f;
@@ -422,7 +457,22 @@ enum class EWindwardEventType : uint8
 	/** Evening demand is Amount higher (0.2 = 20%). Homes near a park get only part of that. */
 	Heatwave,
 	/** Coal fuel costs Amount more (0.25 = 25%). */
-	FuelShock
+	FuelShock,
+	/** The card for a project whose consultation failed. It has no month: the consultation opens it. */
+	Petition
+};
+
+/** What an event's button does besides starting the event. */
+UENUM(BlueprintType)
+enum class EWindwardButtonAction : uint8
+{
+	None,
+	/** Petition: hold a public meeting (costs MeetingCost, not Cost), then check Support again. */
+	HoldMeeting,
+	/** Petition: approve a smaller and quieter project. */
+	SmallerDesign,
+	/** Petition: approve it as it is, at the cost of Support and maybe a protest. */
+	PushThrough
 };
 
 /** An event that is changing the town now. */
@@ -625,7 +675,7 @@ enum class EWindwardPromiseRule : uint8
 	CleanPower,
 	/** The player closes the coal plant. A forced closure breaks it, also the one in a climate emergency. */
 	CloseCoal,
-	/** Broken by any wind, solar or battery building placed in District. */
+	/** Broken when building starts on any wind, solar or battery building in District. */
 	ProtectDistrict,
 	/** The flood defences are finished before the flood. */
 	FloodProof
@@ -767,6 +817,7 @@ struct FWindwardEventButton
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward", meta = (ClampMin = "0")) int32 Months = 0;
 	/** Builds the flood defences. The cost is then DefenceCost, not Cost. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") bool bBuildsDefences = false;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") EWindwardButtonAction Action = EWindwardButtonAction::None;
 };
 
 /** One row of the event table. */
@@ -800,6 +851,18 @@ struct FWindwardStoryEvent
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") TArray<FWindwardEventButton> Buttons;
 };
 
+/** A card that waits for the player. */
+USTRUCT()
+struct FWindwardCard
+{
+	GENERATED_BODY()
+
+	/** Row in StoryEvents. */
+	UPROPERTY() int32 Event = INDEX_NONE;
+	/** Petition: the building it is about. */
+	UPROPERTY() int32 BuildingId = INDEX_NONE;
+};
+
 /** What makes a Field Note appear, the first time it happens in a game. */
 UENUM(BlueprintType)
 enum class EWindwardNoteTrigger : uint8
@@ -823,7 +886,9 @@ enum class EWindwardNoteTrigger : uint8
 	/** Amount percent of the carbon budget is used. */
 	CarbonBudget,
 	/** The Events tab lists a flood as coming. */
-	FloodForecast
+	FloodForecast,
+	/** A project goes into consultation. */
+	Consultation
 };
 
 /** One row of the Field Note table. */
@@ -1240,6 +1305,42 @@ public:
 	/** AddSupport() amount when the player picks a private developer. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Ownership")
 	int32 DeveloperSupport = 5;
+
+	/** Off = projects the player places start at once, without a consultation. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Planning")
+	bool bConsultations = true;
+
+	/** Data Assets that need a consultation when the player places them, whoever owns them. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Planning")
+	TArray<FName> ConsultedBuildings = { FName(TEXT("DA_CommunityWind")) };
+
+	/** Months until Support is checked, and checked again after a public meeting. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Planning", meta = (ClampMin = "1"))
+	int32 ConsultationMonths = 1;
+
+	/** Support in the district needed for approval. Below this there is a petition. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Planning", meta = (ClampMin = "0", ClampMax = "100"))
+	float ConsultationMinSupport = 50.0f;
+
+	/** Smaller design: output lost (0.15 = 15%)... */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Planning", meta = (ClampMin = "0", ClampMax = "1"))
+	float SmallerDesignOutputCut = 0.15f;
+
+	/** ...and noise lost. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Planning", meta = (ClampMin = "0", ClampMax = "1"))
+	float SmallerDesignNoiseCut = 0.5f;
+
+	/** AddSupport() amount when the player pushes a project through. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Planning")
+	int32 PushThroughSupport = -10;
+
+	/** Chance of a protest after that... */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Planning", meta = (ClampMin = "0", ClampMax = "1"))
+	float ProtestChance = 0.3f;
+
+	/** ...and the months it delays the start. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Planning", meta = (ClampMin = "0"))
+	int32 ProtestMonths = 2;
 
 	/** AddSupport() amount around the plant when its closure is announced. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Coal")
@@ -2046,7 +2147,10 @@ public:
 
 	// ================= Story events =================
 	/** The event whose card waits for the player's choice, or null. It holds the clock. */
-	const FWindwardStoryEvent* GetOpenEvent() const { return EventQueue.Num() > 0 && StoryEvents.IsValidIndex(EventQueue[0]) ? &StoryEvents[EventQueue[0]] : nullptr; }
+	const FWindwardStoryEvent* GetOpenEvent() const { return EventQueue.Num() > 0 && StoryEvents.IsValidIndex(EventQueue[0].Event) ? &StoryEvents[EventQueue[0].Event] : nullptr; }
+
+	/** Text of the open card, with names and figures filled in. */
+	FText GetOpenCardText() const;
 
 	/** False if this button (0 = the first) of the open card can't be picked now; OutReason says why. */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Story Events")
@@ -2084,7 +2188,7 @@ public:
 	float GetCoalMaxKW(const FWindwardBuilding& Plant) const;
 
 	/** Coins this button takes. */
-	int32 GetEventButtonCost(const FWindwardEventButton& Button) const { return Button.bBuildsDefences ? DefenceCost : Button.Cost; }
+	int32 GetEventButtonCost(const FWindwardEventButton& Button) const { return Button.bBuildsDefences ? DefenceCost : Button.Action == EWindwardButtonAction::HoldMeeting ? MeetingCost : Button.Cost; }
 
 	/** True if the Events tab may list this event as coming. */
 	bool IsEventForecast(const FWindwardStoryEvent& Event) const;
@@ -2162,6 +2266,17 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
 	bool RemoveBuilding(int32 BuildingId);
+
+	/** False if this project can't be withdrawn; OutReason says why. Only one that needed a consultation, until building starts. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Planning")
+	bool CanWithdrawProject(int32 BuildingId, FText& OutReason) const;
+
+	/** Takes the project off the map and pays back everything the town paid for it. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Planning")
+	bool WithdrawProject(int32 BuildingId);
+
+	/** In-game hours as months, rounded up. */
+	int32 HoursToMonths(int32 Hours) const { return FMath::DivideAndRoundUp(Hours, HoursPerMonth()); }
 
 	/** Returns how many cells were built (stops when money runs out). */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Build")
@@ -2352,6 +2467,16 @@ private:
 	void StartEvent(const FWindwardStoryEvent& Event, int32 Months);
 	/** Picks a button on every open card, for test commands. */
 	void AnswerEvents();
+	/** Checks Support for projects whose consultation is over, and approves them or opens a petition. Called every hour, last. */
+	void StepConsultations();
+	/** Ends the consultation. Building or fundraising starts, unless a protest delays it. */
+	void ApproveProject(FWindwardBuilding& B, bool bProtest);
+	/** Support and the Field Note that come with who owns the project. */
+	void WelcomeOwner(FWindwardBuilding& B);
+	/** Building starts: from here on it counts for promises and, after a consultation, for the build CO2. */
+	void StartBuilding(const FWindwardBuilding& B);
+	/** Removes the building from the map, without any money. */
+	void TakeDownBuilding(int32 Index);
 	/** The running event of this type, or null. */
 	const FWindwardActiveEvent* FindActiveEvent(EWindwardEventType Type) const;
 	bool IsInRiverside(const FIntPoint& C) const { return C.X >= RiversideMinCell.X && C.Y >= RiversideMinCell.Y && C.X <= RiversideMaxCell.X && C.Y <= RiversideMaxCell.Y; }
@@ -2624,12 +2749,12 @@ private:
 	bool bMonthPromiseBlackout = false;
 	/** AverageBillPercent of the last 12 months, oldest first. -1 for a month without homes. */
 	TArray<float> BillMonths;
-	/** Districts where wind, solar or a battery was placed, also if it is gone again. */
+	/** Districts where building started on wind, solar or a battery, also if it is gone again. */
 	TSet<int32> DistrictsWithNewPower;
 
-	/** Events with a card still to answer, as indexes in StoryEvents. The first one is on screen. */
+	/** Cards still to answer. The first one is on screen. */
 	UPROPERTY()
-	TArray<int32> EventQueue;
+	TArray<FWindwardCard> EventQueue;
 	UPROPERTY()
 	TArray<FWindwardActiveEvent> ActiveEvents;
 	/** See SetEventChoices. */

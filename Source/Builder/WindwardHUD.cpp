@@ -670,6 +670,21 @@ static FString RaisingText(int32 MonthsLeft)
 	return FString::Printf(TEXT("Raising money, %d month%s left"), MonthsLeft, MonthsLeft == 1 ? TEXT("") : TEXT("s"));
 }
 
+/** Why nobody builds here yet. Empty if building has started. */
+static FString WaitingText(const AWindwardSimulation& Sim, const FWindwardBuilding& B)
+{
+	if (B.bInConsultation)
+	{
+		return TEXT("In consultation");
+	}
+	if (B.ProtestHoursLeft > 0)
+	{
+		const int32 Months = Sim.HoursToMonths(B.ProtestHoursLeft);
+		return FString::Printf(TEXT("Protest, %d month%s left"), Months, Months == 1 ? TEXT("") : TEXT("s"));
+	}
+	return B.RaisingHoursLeft > 0 ? RaisingText(Sim.GetRaisingMonthsLeft(B)) : FString();
+}
+
 static FString CoalStageText(const FWindwardBuilding& B)
 {
 	switch (B.CoalStage)
@@ -697,9 +712,9 @@ void AWindwardHUD::DrawHoverCard(float S)
 	}
 
 	TArray<TPair<FString, FLinearColor>> Lines;
-	if (B.RaisingHoursLeft > 0)
+	if (B.IsWaitingToStart())
 	{
-		Lines.Add({ RaisingText(Simulation->GetRaisingMonthsLeft(B)), ColWarn });
+		Lines.Add({ WaitingText(*Simulation, B), ColWarn });
 	}
 	const EWindwardRole BRole = B.Data->Role;
 	if (BRole == EWindwardRole::Home)
@@ -715,7 +730,7 @@ void AWindwardHUD::DrawHoverCard(float S)
 	}
 	else if (BRole == EWindwardRole::Solar || BRole == EWindwardRole::Wind)
 	{
-		Lines.Add({ FString::Printf(TEXT("Output now %.0f of %.0f kW"), Simulation->GetOutputNowKW(B.Id), B.Data->MaxOutputKW), ColGood });
+		Lines.Add({ FString::Printf(TEXT("Output now %.0f of %.0f kW"), Simulation->GetOutputNowKW(B.Id), B.MaxOutputKW), ColGood });
 		Lines.Add({ FString::Printf(TEXT("CO2 saved %.0f t"), B.CO2SavedTonnes), ColMuted });
 	}
 	else if (BRole == EWindwardRole::CoalPlant)
@@ -969,9 +984,14 @@ void AWindwardHUD::DrawInspectPanel(float S)
 	TArray<TPair<FString, FLinearColor>> Lines;
 	auto Line = [&](const FString& T, const FLinearColor& C) { Lines.Add(TPair<FString, FLinearColor>(T, C)); };
 	Line(FString::Printf(TEXT("Owner: %s"), OwnerName(B.Owner)), ColText);
-	if (B.RaisingHoursLeft > 0)
+	if (B.IsWaitingToStart())
 	{
-		Line(RaisingText(Simulation->GetRaisingMonthsLeft(B)), ColWarn);
+		Line(WaitingText(*Simulation, B), ColWarn);
+	}
+	if (B.bInConsultation)
+	{
+		const int32 Months = Simulation->HoursToMonths(B.ConsultationHoursLeft);
+		Line(Months > 0 ? FString::Printf(TEXT("Decision in %d month%s"), Months, Months == 1 ? TEXT("") : TEXT("s")) : FString(TEXT("A petition waits for your answer")), ColMuted);
 	}
 	if (R == EWindwardRole::Home)
 	{
@@ -1012,7 +1032,7 @@ void AWindwardHUD::DrawInspectPanel(float S)
 	}
 	else if (R == EWindwardRole::Solar || R == EWindwardRole::Wind)
 	{
-		Line(FString::Printf(TEXT("Output now %.0f of %.0f kW"), Simulation->GetOutputNowKW(B.Id), D->MaxOutputKW), ColGood);
+		Line(FString::Printf(TEXT("Output now %.0f of %.0f kW"), Simulation->GetOutputNowKW(B.Id), B.MaxOutputKW), ColGood);
 		Line(FString::Printf(TEXT("CO2 avoided so far %.1f t"), B.CO2SavedTonnes), ColGood);
 		const float Payback = Simulation->GetCarbonPaybackMonths(B.Id);
 		if (Payback > 0.0f)
@@ -1096,6 +1116,11 @@ void AWindwardHUD::DrawInspectPanel(float S)
 		FText Why;
 		Sim->CanOpenRetraining(Why);
 		Actions.Add({ FString::Printf(TEXT("Open retraining centre   %d coins   (SDG 9)"), Sim->RetrainingOpenCost), [Sim]() { return Sim->OpenRetraining(); }, TEXT("Can't open it right now."), Why.ToString() });
+	}
+	FText NoWithdraw;
+	if (Sim->CanWithdrawProject(Id, NoWithdraw))
+	{
+		Actions.Add({ FString::Printf(TEXT("Withdraw   +%d coins back"), B.PaidCost), [Sim, Id]() { return Sim->WithdrawProject(Id); }, TEXT("Can't withdraw this.") });
 	}
 	FText NoDemolish;
 	if (B.bPlayerBuilt && Sim->CanRemoveBuilding(Id, NoDemolish))
@@ -1647,7 +1672,18 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	{
 		Coming.Rows.Add({ E->Title.ToString(), E->Months > 1 ? FString::Printf(TEXT("%s to %s"), *MonthLabel(E->Month), *MonthLabel(E->Month + E->Months - 1)) : MonthLabel(E->Month), ColWarn });
 	}
-	EventsTab.Columns[0] = { Now, Coming };
+	FSection Consulting{ TEXT("IN CONSULTATION"), TEXT("No projects") };
+	for (const FWindwardBuilding& B : Sim->GetAllBuildings())
+	{
+		if (B.bInConsultation && B.Data)
+		{
+			const int32 District = Sim->GetDistrictAt(B.Origin);
+			const int32 Months = Sim->HoursToMonths(B.ConsultationHoursLeft);
+			Consulting.Rows.Add({ B.Data->DisplayName.ToString() + (Sim->Districts.IsValidIndex(District) ? TEXT(", ") + Sim->Districts[District].Name.ToString() : FString()),
+				Months > 0 ? FString::Printf(TEXT("Decision in %d month%s"), Months, Months == 1 ? TEXT("") : TEXT("s")) : FString(TEXT("Petition")), ColWarn });
+		}
+	}
+	EventsTab.Columns[0] = { Now, Coming, Consulting };
 
 	FSection Defences{ FString::Printf(TEXT("FLOOD DEFENCES, %s"), *Sim->RiversideName.ToString().ToUpper()) };
 	const int32 DefenceMonthsLeft = Sim->GetDefenceMonthsLeft();
@@ -1875,7 +1911,7 @@ void AWindwardHUD::DrawEventCard(float S)
 	const FWindwardMetrics M = Simulation->GetMetrics();
 	DrawLabel(FString::Printf(TEXT("%s %d"), MonthName(M.Month), M.Year), X + Pad, Y + 16.0f * S, ColMuted, Small, 0.95f * S);
 	DrawLabel(E->Title.ToString(), X + Pad, Y + 34.0f * S, ColText, Small, 1.7f * S);
-	EventTextLines = DrawWrapped(E->Text.ToString(), X + Pad, Y + TextY, W - 2.0f * Pad, ColText, 1.05f * S, LineH);
+	EventTextLines = DrawWrapped(Simulation->GetOpenCardText().ToString(), X + Pad, Y + TextY, W - 2.0f * Pad, ColText, 1.05f * S, LineH);
 
 	float BY = Y + TextY + EventTextLines * LineH + 16.0f * S;
 	AWindwardSimulation* Sim = Simulation;
@@ -2048,7 +2084,7 @@ void AWindwardHUD::DrawConstruction(float S)
 		const float W = 90.0f * S, H = 8.0f * S;
 		DrawRect(FLinearColor(0, 0, 0, 0.55f), P.X - W * 0.5f - 2.0f, P.Y - 2.0f, W + 4.0f, H + 4.0f);
 		DrawRect(FLinearColor(1.0f, 0.72f, 0.2f, 1.0f), P.X - W * 0.5f, P.Y, W * B.BuildProgress, H);
-		DrawLabel(B.RaisingHoursLeft > 0 ? RaisingText(Simulation->GetRaisingMonthsLeft(B))
+		DrawLabel(B.IsWaitingToStart() ? WaitingText(*Simulation, B)
 			: FString::Printf(TEXT("Building %.0f%%"), B.BuildProgress * 100.0f), P.X, P.Y - 18.0f * S, ColText, Small, 0.9f * S, true);
 	}
 	UnderConstruction = MoveTemp(Now);

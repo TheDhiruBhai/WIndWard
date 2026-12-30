@@ -1254,6 +1254,8 @@ namespace
 		TMap<FName, int32> EventChoices;
 		/** The others get the last button instead. */
 		bool bLastButton = false;
+		/** Wind turbines this plan places go through a planning consultation. */
+		bool bConsult = false;
 	};
 
 	/** The plans WindwardEconTest can run. Add a plan or a step here. */
@@ -1301,6 +1303,8 @@ namespace
 			} },
 			{ TEXT("OneTurbine"), { Borrow, Turbine }, 0, {}, NoDefences },
 			{ TEXT("OneTurbineDefended"), { Borrow, Turbine }, 0, {}, Defences },
+			// A petition gets the first button, the public meeting. If that is not possible, the first free one: the smaller design.
+			{ .Name = TEXT("Consulted"), .Steps = { Borrow, Turbine }, .EventChoices = Defences, .bConsult = true },
 			{ TEXT("GrantMissed"), { Campaigns, Grant } },
 			{ TEXT("GrantKept"), { Borrow, Turbine, Campaigns, Grant } },
 			{ TEXT("DevTurbine"), { DevTurbine } },
@@ -1497,6 +1501,7 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed, co
 		Simulation->StartingMoney = Found->StartingMoney;
 	}
 	const TGuardValue<bool> EventsInThisRun(Simulation->bStoryEvents, Simulation->bStoryEvents && !bNoEvents);
+	const TGuardValue<bool> Consult(Simulation->bConsultations, Found->bConsult);
 	const TGuardValue<bool> Test(Simulation->bTestCommandRuns, true);
 	ResetTown();
 	Simulation->StartingMoney = NormalStartingMoney;
@@ -1573,6 +1578,50 @@ void ACityPlayerController::WindwardEvent(FName Id, int32 Month)
 {
 	const bool bFound = Simulation && Simulation->SetEventMonth(Id, Month);
 	UE_LOG(LogTemp, Display, TEXT("WindwardEvent: %s"), !bFound ? TEXT("no such event") : *FString::Printf(TEXT("%s %s"), *Id.ToString(), Month > 0 ? *FString::Printf(TEXT("in month %d"), Month) : TEXT("off")));
+}
+
+void ACityPlayerController::WindwardPlace(const FString& Building, int32 X, int32 Y, const FString& ForOwner)
+{
+	const TObjectPtr<UWindwardBuildingData>* Data = BuildMenu.FindByPredicate([&Building](const TObjectPtr<UWindwardBuildingData>& D) { return D && D->GetName() == Building; });
+	const int64 OwnerValue = StaticEnum<EWindwardOwner>()->GetValueByNameString(ForOwner);
+	if (!Simulation || !Data || OwnerValue == INDEX_NONE)
+	{
+		UE_LOG(LogTemp, Error, TEXT("WindwardPlace: needs a building from the build menu and Town, Community or Developer."));
+		return;
+	}
+	SkipPromiseChoice();
+	const EWindwardOwner BuildOwner = static_cast<EWindwardOwner>(OwnerValue);
+	FText Why;
+	const bool bCan = Simulation->CanPlaceBuilding(*Data, FIntPoint(X, Y), false, Why, false, BuildOwner);
+	const int32 Id = bCan ? Simulation->PlaceBuilding(*Data, FIntPoint(X, Y), false, true, true, BuildOwner) : INDEX_NONE;
+	UE_LOG(LogTemp, Display, TEXT("WindwardPlace: %s at (%d,%d): %s"), *Building, X, Y, bCan ? *FString::Printf(TEXT("id %d, money %d"), Id, Simulation->GetMetrics().Money) : *Why.ToString());
+}
+
+void ACityPlayerController::WindwardWithdraw(int32 BuildingId)
+{
+	if (Simulation)
+	{
+		FText Why;
+		Simulation->CanWithdrawProject(BuildingId, Why);
+		const bool bDone = Simulation->WithdrawProject(BuildingId);
+		UE_LOG(LogTemp, Display, TEXT("WindwardWithdraw: %s, money %d"), bDone ? TEXT("done") : *Why.ToString(), Simulation->GetMetrics().Money);
+	}
+}
+
+void ACityPlayerController::WindwardPick(int32 Button)
+{
+	const FWindwardStoryEvent* Card = Simulation ? Simulation->GetOpenEvent() : nullptr;
+	if (!Card)
+	{
+		UE_LOG(LogTemp, Display, TEXT("WindwardPick: no card is open."));
+		return;
+	}
+	const FString Id = Card->Id.ToString();
+	const FString Text = Simulation->GetOpenCardText().ToString();
+	FText Why;
+	Simulation->CanPickEventButton(Button - 1, Why);
+	const bool bDone = Simulation->PickEventButton(Button - 1);
+	UE_LOG(LogTemp, Display, TEXT("WindwardPick: %s, button %d %s | card: %s"), *Id, Button, bDone ? TEXT("picked") : *FString::Printf(TEXT("blocked: %s"), *Why.ToString()), *Text);
 }
 
 void ACityPlayerController::WindwardTerrainSample(int32 OriginX, int32 OriginY)

@@ -79,7 +79,7 @@ AWindwardSimulation::AWindwardSimulation()
 	KeepJobs.NotWith = { TEXT("CloseCoal") };
 	AddPromise(TEXT("CleanPower"), EWindwardPromiseRule::CleanPower, LOCTEXT("PromClean", "{0}% clean power"), LOCTEXT("PromCleanD", "Average of the final year"), 50.0f);
 	AddPromise(TEXT("CloseCoal"), EWindwardPromiseRule::CloseCoal, LOCTEXT("PromCoal", "Close coal"), LOCTEXT("PromCoalD", "You close the plant before a climate emergency does"));
-	AddPromise(TEXT("ProtectNorthRidge"), EWindwardPromiseRule::ProtectDistrict, LOCTEXT("PromRidge", "Protect North Ridge"), LOCTEXT("PromRidgeD", "No wind, solar or battery placed there")).District = 0;
+	AddPromise(TEXT("ProtectNorthRidge"), EWindwardPromiseRule::ProtectDistrict, LOCTEXT("PromRidge", "Protect North Ridge"), LOCTEXT("PromRidgeD", "No wind, solar or battery built there")).District = 0;
 	AddPromise(TEXT("FloodProof"), EWindwardPromiseRule::FloodProof, LOCTEXT("PromFlood", "Flood-proof Riverside"), LOCTEXT("PromFloodD", "Defences finished before the flood"));
 
 	auto AddEvent = [this](const TCHAR* Id, int32 Month, EWindwardEventType Type, const FText& Title, const FText& Text) -> FWindwardStoryEvent&
@@ -132,6 +132,16 @@ AWindwardSimulation::AWindwardSimulation()
 	Fuel.bEnabled = false;
 	Fuel.Amount = 0.25f;
 	Fuel.Months = 12;
+	// No month: a consultation that fails opens it. {0} building, {1} district, {2} Support, the rest from the Planning values.
+	FWindwardStoryEvent& Petition = AddEvent(TEXT("Petition"), 0, EWindwardEventType::Petition, LOCTEXT("EvPetition", "Petition"),
+		LOCTEXT("EvPetitionT", "People in {1} have signed a petition against the {0}. Support there is {2}. A public meeting listens to them: Support of {3} or more a month later approves the plan. A smaller design makes {4}% less power and {5}% less noise, and is approved now. Pushing it through costs {6} Support there, and brings a {7}% chance of a protest that delays the start by {8} months."));
+	Petition.bEnabled = false;
+	AddButton(Petition, LOCTEXT("EvPetitionMeet", "Public meeting, {0} coins"));
+	Petition.Buttons[0].Action = EWindwardButtonAction::HoldMeeting;
+	AddButton(Petition, LOCTEXT("EvPetitionSmall", "Smaller design"));
+	Petition.Buttons[1].Action = EWindwardButtonAction::SmallerDesign;
+	AddButton(Petition, LOCTEXT("EvPetitionPush", "Push through"));
+	Petition.Buttons[2].Action = EWindwardButtonAction::PushThrough;
 
 	auto AddNote = [this](EWindwardNoteTrigger Trigger, const FText& Title, const FText& Text, float Amount = 0.0f)
 	{
@@ -161,6 +171,8 @@ AWindwardSimulation::AWindwardSimulation()
 		LOCTEXT("NoteBudgetT", "A carbon budget counts the total, so cutting early saves more than cutting late."), 50.0f);
 	AddNote(EWindwardNoteTrigger::FloodForecast, LOCTEXT("NoteFlood", "Plan for floods"),
 		LOCTEXT("NoteFloodT", "Defences cost 1,000 coins. Flood repairs cost 2,000. Preparing is cheaper than repairing."));
+	AddNote(EWindwardNoteTrigger::Consultation, LOCTEXT("NotePlanning", "Planning"),
+		LOCTEXT("NotePlanningT", "Big projects change places people care about. Listening early is usually faster than fighting a protest later."));
 	MonthHints = {
 		LOCTEXT("Hint1", "Click the coal plant. It makes all your power and all your smoke."),
 		LOCTEXT("Hint2", "Point at Power now. Demand jumps when the evening lights come on."),
@@ -654,9 +666,8 @@ bool AWindwardSimulation::CanPayAs(const UWindwardBuildingData* Data, EWindwardO
 
 int32 AWindwardSimulation::GetRaisingMonthsLeft(const FWindwardBuilding& Building) const
 {
-	return FMath::DivideAndRoundUp(Building.RaisingHoursLeft, HoursPerMonth());
+	return HoursToMonths(Building.RaisingHoursLeft);
 }
-
 
 bool AWindwardSimulation::CanPlaceBuilding(UWindwardBuildingData* Data, FIntPoint Origin, bool bRotated, FText& OutReason, bool bIgnoreCost, EWindwardOwner ForOwner) const
 {
@@ -753,17 +764,27 @@ int32 AWindwardSimulation::PlaceBuilding(UWindwardBuildingData* Data, FIntPoint 
 	B.bLivedIn = Data->Role != EWindwardRole::Home || bLivedIn;
 	B.bPlayerBuilt = bPlayerBuilt;
 	B.Owner = ForOwner;
+	B.MaxOutputKW = Data->MaxOutputKW;
+	B.NoisePenalty = Data->NoisePenalty;
 	if (ForOwner == EWindwardOwner::Community)
 	{
 		B.SharesRaised = Data->Cost - GetBuildCost(Data, ForOwner);
 		B.RaisingHoursLeft = SharesRaiseMonths * HoursPerMonth();
 		B.BuildProgress = 0.0f;
 	}
+	if (bPlayerBuilt && bConsultations && ConsultedBuildings.Contains(Data->GetFName()))
+	{
+		B.bConsulted = B.bInConsultation = true;
+		B.ConsultationHoursLeft = FMath::Max(1, ConsultationMonths) * HoursPerMonth();
+		B.BuildProgress = 0.0f;
+	}
 
 	if (bPlayerBuilt)
 	{
-		AddLedger(TEXT("Building"), LOCTEXT("LedgerBuilding", "New buildings"), -GetBuildCost(Data, ForOwner), true);
-		CO2Committed += Data->EmbodiedCO2Tonnes;
+		B.PaidCost = GetBuildCost(Data, ForOwner);
+		AddLedger(TEXT("Building"), LOCTEXT("LedgerBuilding", "New buildings"), -B.PaidCost, true);
+		// After a consultation it counts when building starts.
+		CO2Committed += B.bConsulted ? 0.0f : Data->EmbodiedCO2Tonnes;
 	}
 
 	for (int32 Y = Origin.Y; Y < Origin.Y + B.Size.Y; ++Y)
@@ -778,25 +799,25 @@ int32 AWindwardSimulation::PlaceBuilding(UWindwardBuildingData* Data, FIntPoint 
 	}
 
 	SpawnVisual(B);
-	IdToIndex.Add(B.Id, Buildings.Add(B));
+	const int32 Index = Buildings.Add(B);
+	IdToIndex.Add(B.Id, Index);
 	bNetworkDirty = true;
 	bEnvironmentDirty = true;
 	bRoadGridDirty = true;
 
-	if (bStartingTownPlaced && (Data->Role == EWindwardRole::Wind || Data->Role == EWindwardRole::Solar || Data->Role == EWindwardRole::Battery))
+	if (!B.IsWaitingToStart())
 	{
-		DistrictsWithNewPower.Add(GetDistrictAt(Origin));
-		UpdatePromises(false);
+		StartBuilding(B);
 	}
-
-	if (bPlayerBuilt && ForOwner == EWindwardOwner::Community)
+	if (B.bInConsultation)
 	{
-		AddSupport(Origin, SharesSupport, LOCTEXT("SupportShares", "Community shares"));
-		GiveNotes(EWindwardNoteTrigger::CommunityShares);
+		UE_LOG(LogTemp, Display, TEXT("Windward planning, month %d | %s at (%d,%d), %s: in consultation"), CurrentLedger.Month, *Data->GetName(), Origin.X, Origin.Y,
+			*StaticEnum<EWindwardOwner>()->GetNameStringByValue(static_cast<int64>(ForOwner)));
+		GiveNotes(EWindwardNoteTrigger::Consultation);
 	}
-	else if (bPlayerBuilt && ForOwner == EWindwardOwner::Developer)
+	else if (bPlayerBuilt)
 	{
-		AddSupport(Origin, DeveloperSupport, LOCTEXT("SupportDeveloper", "Private developer"));
+		WelcomeOwner(Buildings[Index]);
 	}
 
 	if (bPlayerBuilt && Data->Role == EWindwardRole::Wind)
@@ -837,6 +858,11 @@ bool AWindwardSimulation::CanRemoveBuilding(int32 BuildingId, FText& OutReason) 
 		OutReason = LOCTEXT("RemoveNotOurs", "The town does not own this, so it can't demolish it.");
 		return false;
 	}
+	if (B->bConsulted && B->IsWaitingToStart())
+	{
+		OutReason = LOCTEXT("RemoveWaiting", "Not started yet. Withdraw it in the Inspect panel for a full refund.");
+		return false;
+	}
 	OutReason = FText::GetEmpty();
 	return true;
 }
@@ -855,6 +881,13 @@ bool AWindwardSimulation::RemoveBuilding(int32 BuildingId)
 	{
 		AddLedger(TEXT("Refund"), LOCTEXT("LedgerRefund", "Demolition refunds"), B.Data->Cost / 2, true);
 	}
+	TakeDownBuilding(Index);
+	return true;
+}
+
+void AWindwardSimulation::TakeDownBuilding(int32 Index)
+{
+	const FWindwardBuilding& B = Buildings[Index];
 	for (int32 Y = B.Origin.Y; Y < B.Origin.Y + B.Size.Y; ++Y)
 	{
 		for (int32 X = B.Origin.X; X < B.Origin.X + B.Size.X; ++X)
@@ -887,7 +920,138 @@ bool AWindwardSimulation::RemoveBuilding(int32 BuildingId)
 	bRoadGridDirty = true;
 	RebuildNonRoadGroundTiles();
 	RefreshMetrics();
+}
+
+// ============================================================ Planning
+
+bool AWindwardSimulation::CanWithdrawProject(int32 BuildingId, FText& OutReason) const
+{
+	const FWindwardBuilding* B = FindBuilding(BuildingId);
+	if (!B || !B->bConsulted)
+	{
+		OutReason = LOCTEXT("WithdrawNone", "Only a project that needs a consultation can be withdrawn.");
+		return false;
+	}
+	if (bGameOver)
+	{
+		OutReason = LOCTEXT("WithdrawGameOver", "The game is over.");
+		return false;
+	}
+	if (!B->IsWaitingToStart())
+	{
+		OutReason = LOCTEXT("WithdrawLate", "Too late: building has started.");
+		return false;
+	}
+	OutReason = FText::GetEmpty();
 	return true;
+}
+
+bool AWindwardSimulation::WithdrawProject(int32 BuildingId)
+{
+	FText Reason;
+	if (!CanWithdrawProject(BuildingId, Reason))
+	{
+		UE_LOG(LogTemp, Display, TEXT("Windward planning, month %d | not withdrawn: %s"), CurrentLedger.Month, *Reason.ToString());
+		return false;
+	}
+	const int32 Index = IdToIndex.FindChecked(BuildingId);
+	const FWindwardBuilding& B = Buildings[Index];
+	AddLedger(TEXT("Withdrawn"), LOCTEXT("LedgerWithdrawn", "Withdrawn projects"), B.PaidCost, true);
+	if (B.OwnerSupport != 0)
+	{
+		AddSupport(B.Origin, -B.OwnerSupport, LOCTEXT("SupportWithdrawn", "Project withdrawn"));
+	}
+	UE_LOG(LogTemp, Display, TEXT("Windward planning, month %d | %s withdrawn, %d coins back"), CurrentLedger.Month, *B.Data->GetName(), B.PaidCost);
+	EventQueue.RemoveAll([BuildingId](const FWindwardCard& Card) { return Card.BuildingId == BuildingId; });
+	TakeDownBuilding(Index);
+	return true;
+}
+
+void AWindwardSimulation::WelcomeOwner(FWindwardBuilding& B)
+{
+	const int32 District = GetDistrictAt(B.Origin);
+	const float Before = DistrictStates.IsValidIndex(District) ? DistrictStates[District].Support : 0.0f;
+	if (B.Owner == EWindwardOwner::Community)
+	{
+		AddSupport(B.Origin, SharesSupport, LOCTEXT("SupportShares", "Community shares"));
+		GiveNotes(EWindwardNoteTrigger::CommunityShares);
+	}
+	else if (B.Owner == EWindwardOwner::Developer)
+	{
+		AddSupport(B.Origin, DeveloperSupport, LOCTEXT("SupportDeveloper", "Private developer"));
+	}
+	// What it really changed, so withdrawing near 100 takes back no more than that.
+	B.OwnerSupport = DistrictStates.IsValidIndex(District) ? FMath::RoundToInt(DistrictStates[District].Support - Before) : 0;
+}
+
+void AWindwardSimulation::StartBuilding(const FWindwardBuilding& B)
+{
+	// The construction jobs start with the building.
+	bEnvironmentDirty = true;
+	if (B.bConsulted)
+	{
+		CO2Committed += B.Data->EmbodiedCO2Tonnes;
+		UE_LOG(LogTemp, Display, TEXT("Windward planning, month %d | %s: building starts"), CurrentLedger.Month, *B.Data->GetName());
+	}
+	if (bStartingTownPlaced && (B.Data->Role == EWindwardRole::Wind || B.Data->Role == EWindwardRole::Solar || B.Data->Role == EWindwardRole::Battery))
+	{
+		DistrictsWithNewPower.Add(GetDistrictAt(B.Origin));
+		UpdatePromises(false);
+	}
+}
+
+void AWindwardSimulation::ApproveProject(FWindwardBuilding& B, bool bProtest)
+{
+	B.bInConsultation = false;
+	B.ConsultationHoursLeft = 0;
+	B.ProtestHoursLeft = bProtest ? ProtestMonths * HoursPerMonth() : 0;
+	const int32 District = GetDistrictAt(B.Origin);
+	const FString Name = B.Data->DisplayName.ToString();
+	Say(TEXT("Planning"), *(DistrictStates.IsValidIndex(District) ? FString::Printf(TEXT("%s in %s: approved."), *Name, *Districts[District].Name.ToString()) : Name + TEXT(": approved.")), NAME_None);
+	if (B.ProtestHoursLeft > 0)
+	{
+		Say(TEXT("Protest"), *FString::Printf(TEXT("People block the site. The start is delayed by %d month%s."), ProtestMonths, ProtestMonths == 1 ? TEXT("") : TEXT("s")), NAME_None);
+	}
+	WelcomeOwner(B);
+	if (!B.IsWaitingToStart())
+	{
+		StartBuilding(B);
+	}
+	RefreshMetrics();
+}
+
+void AWindwardSimulation::StepConsultations()
+{
+	if (bGameOver)
+	{
+		return;
+	}
+	for (FWindwardBuilding& B : Buildings)
+	{
+		if (!B.bInConsultation || B.ConsultationHoursLeft <= 0 || --B.ConsultationHoursLeft > 0)
+		{
+			continue;
+		}
+		const int32 District = GetDistrictAt(B.Origin);
+		const float Support = DistrictStates.IsValidIndex(District) ? DistrictStates[District].Support : 100.0f;
+		const int32 Row = StoryEvents.IndexOfByPredicate([](const FWindwardStoryEvent& E) { return E.Type == EWindwardEventType::Petition && E.Buttons.Num() > 0; });
+		const bool bApproved = Support >= ConsultationMinSupport || Row == INDEX_NONE;
+		UE_LOG(LogTemp, Display, TEXT("Windward planning, month %d | %s: Support %.2f, %s"), CurrentLedger.Month, *B.Data->GetName(), Support, bApproved ? TEXT("approved") : TEXT("petition"));
+		if (bApproved)
+		{
+			ApproveProject(B, false);
+		}
+		else
+		{
+			FWindwardCard& Card = EventQueue.AddDefaulted_GetRef();
+			Card.Event = Row;
+			Card.BuildingId = B.Id;
+		}
+	}
+	if (bAnswerEvents)
+	{
+		AnswerEvents();
+	}
 }
 
 int32 AWindwardSimulation::AddRoadCells(const TArray<FIntPoint>& Cells, bool bChargeCost, bool bWithPowerLine)
@@ -1889,7 +2053,7 @@ void AWindwardSimulation::StepEvents()
 		}
 		if (bHasFreeButton)
 		{
-			EventQueue.Add(i);
+			EventQueue.AddDefaulted_GetRef().Event = i;
 			UE_LOG(LogTemp, Display, TEXT("Windward event, month %d | %s: card"), Month, *E.Id.ToString());
 			continue;
 		}
@@ -1915,7 +2079,7 @@ void AWindwardSimulation::StepEvents()
 
 void AWindwardSimulation::StartEvent(const FWindwardStoryEvent& Event, int32 Months)
 {
-	if (Event.Type == EWindwardEventType::Message)
+	if (Event.Type == EWindwardEventType::Message || Event.Type == EWindwardEventType::Petition)
 	{
 		return;
 	}
@@ -1965,6 +2129,11 @@ bool AWindwardSimulation::CanPickEventButton(int32 Button, FText& OutReason) con
 	{
 		return CanBuildDefences(OutReason);
 	}
+	if (E->Buttons[Button].Action == EWindwardButtonAction::HoldMeeting)
+	{
+		const FWindwardBuilding* Project = FindBuilding(EventQueue[0].BuildingId);
+		return CanHoldMeeting(Project ? GetDistrictAt(Project->Origin) : INDEX_NONE, OutReason);
+	}
 	const int32 Cost = E->Buttons[Button].Cost;
 	if (Cost > 0 && Metrics.Money < Cost)
 	{
@@ -1983,7 +2152,8 @@ bool AWindwardSimulation::PickEventButton(int32 Button)
 		UE_LOG(LogTemp, Display, TEXT("Windward event, month %d | button %d not picked: %s"), CurrentLedger.Month, Button + 1, *Reason.ToString());
 		return false;
 	}
-	const FWindwardStoryEvent& E = StoryEvents[EventQueue[0]];
+	const FWindwardCard Card = EventQueue[0];
+	const FWindwardStoryEvent& E = StoryEvents[Card.Event];
 	EventQueue.RemoveAt(0);
 	const FWindwardEventButton& B = E.Buttons[Button];
 	UE_LOG(LogTemp, Display, TEXT("Windward event, month %d | %s: picked \"%s\""), CurrentLedger.Month, *E.Id.ToString(), *FText::Format(B.Label, GetEventButtonCost(B)).ToString());
@@ -1991,9 +2161,30 @@ bool AWindwardSimulation::PickEventButton(int32 Button)
 	{
 		BuildDefences();
 	}
-	else if (B.Cost > 0)
+	else if (B.Action != EWindwardButtonAction::HoldMeeting && B.Cost > 0)
 	{
 		TrySpend(B.Cost, E.Id, E.Title);
+	}
+	if (FWindwardBuilding* Project = FindBuilding(Card.BuildingId))
+	{
+		switch (B.Action)
+		{
+		case EWindwardButtonAction::HoldMeeting:
+			HoldMeeting(GetDistrictAt(Project->Origin));
+			Project->ConsultationHoursLeft = FMath::Max(1, ConsultationMonths) * HoursPerMonth();
+			break;
+		case EWindwardButtonAction::SmallerDesign:
+			Project->MaxOutputKW *= 1.0f - SmallerDesignOutputCut;
+			Project->NoisePenalty = FMath::RoundToInt(Project->NoisePenalty * (1.0f - SmallerDesignNoiseCut));
+			ApproveProject(*Project, false);
+			break;
+		case EWindwardButtonAction::PushThrough:
+			AddSupport(Project->Origin, PushThroughSupport, LOCTEXT("SupportPushed", "Project pushed through"));
+			ApproveProject(*Project, NextRandom() < ProtestChance);
+			break;
+		default:
+			break;
+		}
 	}
 	StartEvent(E, B.Months > 0 ? B.Months : E.Months);
 	return true;
@@ -2015,9 +2206,38 @@ void AWindwardSimulation::AnswerEvents()
 		{
 			continue;
 		}
-		// Too expensive: every card has a free button.
-		PickEventButton(E->Buttons.IndexOfByPredicate([this](const FWindwardEventButton& B) { return GetEventButtonCost(B) <= 0; }));
+		// Too expensive or not allowed now: take the first free button that works.
+		int32 Free = INDEX_NONE;
+		for (int32 i = 0; i < E->Buttons.Num() && Free == INDEX_NONE; ++i)
+		{
+			FText Why;
+			Free = GetEventButtonCost(E->Buttons[i]) <= 0 && CanPickEventButton(i, Why) ? i : INDEX_NONE;
+		}
+		if (Free == INDEX_NONE || !PickEventButton(Free))
+		{
+			UE_LOG(LogTemp, Error, TEXT("Windward event %s: no button can be picked, so the card is closed."), *E->Id.ToString());
+			EventQueue.RemoveAt(0);
+		}
 	}
+}
+
+FText AWindwardSimulation::GetOpenCardText() const
+{
+	const FWindwardStoryEvent* E = GetOpenEvent();
+	if (!E)
+	{
+		return FText::GetEmpty();
+	}
+	if (const FWindwardBuilding* Project = FindBuilding(EventQueue[0].BuildingId))
+	{
+		const int32 District = GetDistrictAt(Project->Origin);
+		const bool bDistrict = DistrictStates.IsValidIndex(District);
+		return FText::FromString(FString::Format(*E->Text.ToString(), {
+			Project->Data->DisplayName.ToString().ToLower(), bDistrict ? Districts[District].Name.ToString() : FString(), bDistrict ? FMath::FloorToInt(DistrictStates[District].Support) : 0,
+			FMath::CeilToInt(ConsultationMinSupport), FMath::RoundToInt(SmallerDesignOutputCut * 100.0f), FMath::RoundToInt(SmallerDesignNoiseCut * 100.0f),
+			FMath::Abs(PushThroughSupport), FMath::RoundToInt(ProtestChance * 100.0f), ProtestMonths }));
+	}
+	return E->Text;
 }
 
 void AWindwardSimulation::GiveNotes(EWindwardNoteTrigger Trigger, float Value)
@@ -2440,6 +2660,8 @@ void AWindwardSimulation::StepHour()
 	{
 		StepMonth();
 	}
+	// After the month end, so the Support it checks and the meeting it can lead to belong to the new month.
+	StepConsultations();
 }
 
 // ============================================================ Simulation: month
@@ -2874,9 +3096,9 @@ void AWindwardSimulation::RecalculateEnvironment()
 			ForEachPlumeCell(B.Origin, B.Size, Pollution, D->PollutionRadius,
 				[&](const FIntPoint& C, float Amount) { PollutionLayer.Cells.FindOrAdd(C) += Amount; });
 		}
-		if (bActive && D->NoisePenalty > 0)
+		if (bActive && B.NoisePenalty > 0)
 		{
-			ForEachInRing(B, D->NoiseRadius, [&](const FIntPoint& I, float) { NoiseLayer.Set(I, FMath::Max(NoiseLayer.Get(I), D->NoisePenalty)); });
+			ForEachInRing(B, D->NoiseRadius, [&](const FIntPoint& I, float) { NoiseLayer.Set(I, FMath::Max(NoiseLayer.Get(I), B.NoisePenalty)); });
 		}
 		if (D->PollutionCleaning > 0.0f)
 		{
@@ -2922,11 +3144,11 @@ void AWindwardSimulation::RecalculateEnvironment()
 		if (!B.IsBuilt())
 		{
 			B.HappinessFactors.Reset();
-			// Nobody builds yet while residents are still raising money.
-			Jobs.Construction += B.RaisingHoursLeft > 0 ? 0 : ConstructionJobsPerProject;
+			// Nobody builds yet during a consultation or a protest, or while residents are still raising money.
+			Jobs.Construction += B.IsWaitingToStart() ? 0 : ConstructionJobsPerProject;
 			continue;
 		}
-		CleanJobsMW += CleanJobsBuildings.Contains(D->GetFName()) ? D->MaxOutputKW / 1000.0f : 0.0f;
+		CleanJobsMW += CleanJobsBuildings.Contains(D->GetFName()) ? B.MaxOutputKW / 1000.0f : 0.0f;
 		if (D->Role == EWindwardRole::Home)
 		{
 			B.HappinessFactors.Reset();
@@ -3564,12 +3786,12 @@ float AWindwardSimulation::GetCarbonPaybackMonths(int32 BuildingId) const
 	float AvgKW = 0.0f;
 	if (B->Data->Role == EWindwardRole::Solar)
 	{
-		AvgKW = B->Data->MaxOutputKW * SolarDaylightFactor * (SunsetHour - SunriseHour) / 24.0f;
+		AvgKW = B->MaxOutputKW * SolarDaylightFactor * (SunsetHour - SunriseHour) / 24.0f;
 	}
 	else if (B->Data->Role == EWindwardRole::Wind)
 	{
 		const float MediumChance = FMath::Max(0.0f, 1.0f - CalmDayChance - StrongDayChance);
-		AvgKW = B->Data->MaxOutputKW * (CalmDayChance * WindFactors.X + MediumChance * WindFactors.Y + StrongDayChance * WindFactors.Z);
+		AvgKW = B->MaxOutputKW * (CalmDayChance * WindFactors.X + MediumChance * WindFactors.Y + StrongDayChance * WindFactors.Z);
 	}
 	// Only power the town uses replaces coal.
 	AvgKW = FMath::Min(AvgKW, TownDemandKW());
@@ -3821,8 +4043,8 @@ float AWindwardSimulation::OutputNow(const FWindwardBuilding& B, float SunFactor
 	}
 	switch (B.Data->Role)
 	{
-	case EWindwardRole::Solar: return B.Data->MaxOutputKW * SunFactor;
-	case EWindwardRole::Wind:  return B.Data->MaxOutputKW * WindF;
+	case EWindwardRole::Solar: return B.MaxOutputKW * SunFactor;
+	case EWindwardRole::Wind:  return B.MaxOutputKW * WindF;
 	case EWindwardRole::Home:  return (B.bRooftopSolar && B.bLivedIn) ? RooftopSolarKW * SunFactor : 0.0f;
 	default:                   return 0.0f;
 	}
@@ -5647,12 +5869,17 @@ void AWindwardSimulation::UpdateConstruction()
 		{
 			continue;
 		}
-		if (B.RaisingHoursLeft > 0)
+		if (B.IsWaitingToStart())
 		{
-			// Building starts once residents have raised their part.
-			--B.RaisingHoursLeft;
-			// The construction jobs start with the building.
-			bEnvironmentDirty |= B.RaisingHoursLeft == 0;
+			// First the consultation (StepConsultations), then a protest if there is one, then residents raise their part.
+			if (!B.bInConsultation)
+			{
+				--(B.ProtestHoursLeft > 0 ? B.ProtestHoursLeft : B.RaisingHoursLeft);
+				if (!B.IsWaitingToStart())
+				{
+					StartBuilding(B);
+				}
+			}
 			continue;
 		}
 		// Count whole hours, so rounding errors cannot add an extra hour to a long build.
