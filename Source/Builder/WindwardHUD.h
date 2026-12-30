@@ -15,6 +15,7 @@ class UFont;
  * - bottom toolbar: clickable tools, the building palette (Build mode) and a placement status line
  * - hover card for the building under the cursor, toasts for citizen messages and warnings
  * - wind dial (top right): white = today's wind, brown = where smoke drifts this month
+ * - game menu (button top right, or Esc without a tool): Resume, Controls, New game, Quit. Pauses the game
  * H hides the whole UI for clean recordings. Set as the game mode's HUD class.
  */
 UCLASS(Blueprintable)
@@ -93,6 +94,17 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Windward|UI")
 	void OpenPromiseChoice();
 
+	/** The game menu. The clock waits while it is open. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|UI")
+	void OpenMenu();
+
+	UFUNCTION(BlueprintPure, Category = "Windward|UI")
+	bool IsMenuOpen() const { return MenuPage != EMenuPage::None; }
+
+	/** Esc in the menu: from a page back to the menu, from the menu back to the game. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|UI")
+	void MenuBack();
+
 	/** Text that floats up from a point in the world and fades (placement feedback: cost, kW, people). */
 	UFUNCTION(BlueprintCallable, Category = "Windward|UI")
 	void AddWorldText(FVector WorldLocation, const FString& Text, FLinearColor Color);
@@ -104,6 +116,12 @@ public:
 	bool IsOverUI(const FVector2D& ScreenPos) const;
 
 private:
+	enum class EMenuPage : uint8 { None, Main, Controls, ConfirmNewGame, ConfirmQuit };
+	EMenuPage MenuPage = EMenuPage::None;
+	void SetMenuPage(EMenuPage Page);
+	/** Covers the whole screen, so nothing behind it can be clicked. */
+	void DrawMenu(float S);
+
 	struct FButton
 	{
 		FBox2D Rect;

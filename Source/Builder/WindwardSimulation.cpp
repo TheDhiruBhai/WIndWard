@@ -357,6 +357,7 @@ void AWindwardSimulation::StartNewGame()
 	SaidFlags.Reset();
 	bGameOver = false;
 	bPaused = false;
+	bMenuOpen = false;
 	Speed = 1.0f;
 	TotalHours = StartHour;
 	HourAccumulator = 0.5f;
@@ -602,6 +603,10 @@ void AWindwardSimulation::Tick(float DeltaTime)
 	if (bRoadGridDirty)
 	{
 		RebuildRoadGrid();
+	}
+	if (bPowerMarksDirty)
+	{
+		RebuildPowerMarks();
 	}
 	UpdateSmoke(DeltaTime);
 	if (Overlay != EWindwardOverlay::None)
@@ -1588,6 +1593,7 @@ TArray<AWindwardSimulation::FSupportFactor> AWindwardSimulation::GetSupportFacto
 {
 	int32 Homes = 0, Poor = 0;
 	bool bCommunity = false, bDeveloper = false;
+	// Per household, like the bills: a flat block holds several.
 	for (const FWindwardBuilding& B : Buildings)
 	{
 		if (!B.IsBuilt() || GetDistrictAt(B.Origin) != DistrictIndex)
@@ -1596,8 +1602,9 @@ TArray<AWindwardSimulation::FSupportFactor> AWindwardSimulation::GetSupportFacto
 		}
 		if (B.Data->Role == EWindwardRole::Home && B.bLivedIn)
 		{
-			++Homes;
-			Poor += B.bEnergyPoor ? 1 : 0;
+			const int32 Count = GetHouseholds(B);
+			Homes += Count;
+			Poor += B.bEnergyPoor ? Count : 0;
 		}
 		else if (B.Data->Role == EWindwardRole::Wind || B.Data->Role == EWindwardRole::Solar)
 		{
@@ -1780,7 +1787,7 @@ void AWindwardSimulation::StepGreenTide()
 			Say(*GreenTideName.ToString(), TEXT("The square was full today. Windward wants clean power, not more excuses, and we will remember that at the election."), TEXT("GreenTideStrong"));
 		}
 	}
-	if (CurrentLedger.Month >= GreenTideFromMonth)
+	if (CurrentLedger.Month >= GreenTideFromMonth && GetGreenTideCauses().ContainsByPredicate([](const FWindwardOppositionCause& C) { return C.bActive; }))
 	{
 		Say(*GreenTideName.ToString(), TEXT("Our campaign starts today. We want an end date for coal, clean power for most of the island and honest deals with companies."), TEXT("GreenTideStarts"));
 	}
@@ -3369,6 +3376,7 @@ void AWindwardSimulation::RebuildNetworks()
 		B.DistanceToSource = Best;
 	}
 	bNetworkDirty = false;
+	bPowerMarksDirty = true;
 }
 
 void AWindwardSimulation::RecalculateEnvironment()
@@ -5360,6 +5368,70 @@ void AWindwardSimulation::RebuildRoadGrid()
 	}
 }
 
+void AWindwardSimulation::RebuildPowerMarks()
+{
+	bPowerMarksDirty = false;
+	if (!GridManager || !GetWorld())
+	{
+		return;
+	}
+	if (!PoweredLineISM)
+	{
+		UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, GCubePath);
+		UMaterialInterface* Mat = LoadObject<UMaterialInterface>(nullptr, GSolidMaterialPath);
+		auto MakeISM = [&](const TCHAR* Name, const FLinearColor& Color)
+		{
+			UInstancedStaticMeshComponent* ISM = NewObject<UInstancedStaticMeshComponent>(this, Name);
+			ISM->SetupAttachment(RootComponent);
+			ISM->SetUsingAbsoluteLocation(true);
+			ISM->SetUsingAbsoluteRotation(true);
+			ISM->SetUsingAbsoluteScale(true);
+			ISM->SetMobility(EComponentMobility::Movable);
+			ISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			ISM->SetCastShadow(false);
+			ISM->SetStaticMesh(Cube);
+			ISM->RegisterComponent();
+			ISM->SetWorldTransform(FTransform::Identity);
+			if (UMaterialInstanceDynamic* MID = Mat ? ISM->CreateAndSetMaterialInstanceDynamicFromMaterial(0, Mat) : nullptr)
+			{
+				MID->SetVectorParameterValue(TEXT("Color"), Color);
+			}
+			return ISM;
+		};
+		PoweredLineISM = MakeISM(TEXT("PoweredLines"), PoweredLineColor);
+		UnpoweredLineISM = MakeISM(TEXT("UnpoweredLines"), UnpoweredLineColor);
+	}
+
+	const float Tile = GridManager->TileSize;
+	const float Thick = Tile * PowerMarkWidth / 100.0f;
+	TArray<FTransform> Powered, Unpowered;
+	for (const TPair<FIntPoint, uint8>& L : LineLayer.Cells)
+	{
+		const FIntPoint C = L.Key;
+		if (!L.Value)
+		{
+			continue;
+		}
+		TArray<FTransform>& Out = IsCellPowered(C) ? Powered : Unpowered;
+		const FVector Foot = GridManager->GridToWorld(C) + FVector(-Tile * 0.3f, -Tile * 0.3f, 0.0f);
+		const FVector Top = Foot + FVector(0, 0, Tile * 0.6f);
+		// The engine cube is 100 units wide, centred on its origin.
+		Out.Emplace(FRotator::ZeroRotator, (Foot + Top) * 0.5f, FVector(Thick, Thick, Tile * 0.6f / 100.0f));
+		for (const FIntPoint& D : { FIntPoint(1, 0), FIntPoint(0, 1) })
+		{
+			if (HasPowerLine(C + D))
+			{
+				const FVector Step = GridManager->GridToWorld(C + D) - GridManager->GridToWorld(C);
+				Out.Emplace(Step.Rotation(), Top + Step * 0.5f, FVector(Step.Size() / 100.0f, Thick, Thick));
+			}
+		}
+	}
+	PoweredLineISM->ClearInstances();
+	UnpoweredLineISM->ClearInstances();
+	PoweredLineISM->AddInstances(Powered, false, true);
+	UnpoweredLineISM->AddInstances(Unpowered, false, true);
+}
+
 void AWindwardSimulation::DrawDebugLayers() const
 {
 	UWorld* World = GetWorld();
@@ -5387,21 +5459,6 @@ void AWindwardSimulation::DrawDebugLayers() const
 		{
 			const FColor ZoneColor = Z.Value == static_cast<uint8>(EWindwardZone::Homes) ? FColor(255, 209, 102) : FColor(255, 140, 90);
 			DrawDebugBox(World, GridManager->GridToWorld(Z.Key) + FVector(0, 0, 3), FVector(Tile * 0.45f, Tile * 0.45f, 1.0f), ZoneColor, false, -1.0f, 0, 3.0f);
-		}
-	}
-	for (const TPair<FIntPoint, uint8>& L : LineLayer.Cells)
-	{
-		const FIntPoint C = L.Key;
-		const FVector Pole = GridManager->GridToWorld(C) + FVector(-Tile * 0.3f, -Tile * 0.3f, 0.0f);
-		const FColor LineColor = IsCellPowered(C) ? FColor(90, 220, 120) : FColor(255, 90, 70);
-		DrawDebugLine(World, Pole, Pole + FVector(0, 0, Tile * 0.6f), LineColor, false, -1.0f, 0, 3.0f);
-		for (const FIntPoint& D : { FIntPoint(1, 0), FIntPoint(0, 1) })
-		{
-			if (HasPowerLine(C + D))
-			{
-				const FVector Next = GridManager->GridToWorld(C + D) + FVector(-Tile * 0.3f, -Tile * 0.3f, Tile * 0.6f);
-				DrawDebugLine(World, Pole + FVector(0, 0, Tile * 0.6f), Next, LineColor, false, -1.0f, 0, 2.0f);
-			}
 		}
 	}
 	for (const TPair<FIntPoint, float>& P : PollutionLayer.Cells)

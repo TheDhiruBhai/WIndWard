@@ -1,7 +1,6 @@
 #include "CityPlayerController.h"
 
 #include "Components/InputComponent.h"
-#include "DrawDebugHelpers.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
@@ -73,28 +72,44 @@ void ACityPlayerController::SetupInputComponent()
 		return;
 	}
 
-	InputComponent->BindKey(EKeys::One, IE_Pressed, this, &ACityPlayerController::SelectBuildingMode);
-	InputComponent->BindKey(EKeys::Two, IE_Pressed, this, &ACityPlayerController::SelectRoadMode);
-	InputComponent->BindKey(EKeys::Escape, IE_Pressed, this, &ACityPlayerController::CancelRoadDrag);
+	InputComponent->BindKey(EKeys::Escape, IE_Pressed, this, &ACityPlayerController::HandleEscape);
 	InputComponent->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &ACityPlayerController::HandleLeftClick);
 
-	// Windward controls.
-	InputComponent->BindKey(EKeys::Three, IE_Pressed, this, &ACityPlayerController::SelectPowerLineMode);
-	InputComponent->BindKey(EKeys::Four, IE_Pressed, this, &ACityPlayerController::SelectHomesZoneMode);
-	InputComponent->BindKey(EKeys::Five, IE_Pressed, this, &ACityPlayerController::SelectIndustryZoneMode);
-	InputComponent->BindKey(EKeys::Six, IE_Pressed, this, &ACityPlayerController::SelectBulldozeMode);
-	InputComponent->BindKey(EKeys::Q, IE_Pressed, this, &ACityPlayerController::PreviousBuilding);
-	InputComponent->BindKey(EKeys::E, IE_Pressed, this, &ACityPlayerController::NextBuilding);
-	InputComponent->BindKey(EKeys::R, IE_Pressed, this, &ACityPlayerController::ToggleRotate);
-	InputComponent->BindKey(EKeys::SpaceBar, IE_Pressed, this, &ACityPlayerController::TogglePause);
-	InputComponent->BindKey(EKeys::T, IE_Pressed, this, &ACityPlayerController::CycleSpeed);
-	InputComponent->BindKey(EKeys::H, IE_Pressed, this, &ACityPlayerController::ToggleGameUI);
-	InputComponent->BindKey(EKeys::Zero, IE_Pressed, this, &ACityPlayerController::SelectInspectMode);
-	InputComponent->BindKey(EKeys::O, IE_Pressed, this, &ACityPlayerController::CycleOverlay);
-	InputComponent->BindKey(EKeys::G, IE_Pressed, this, &ACityPlayerController::ToggleGoalsPanel);
-	InputComponent->BindKey(EKeys::M, IE_Pressed, this, &ACityPlayerController::ToggleTownHallPanel);
-	InputComponent->BindKey(EKeys::F9, IE_Pressed, this, &ACityPlayerController::WindwardNewGame);
-	InputComponent->BindKey(EKeys::F10, IE_Pressed, this, &ACityPlayerController::DemoCleanEnergy);
+	// Every other key waits while the menu is open.
+	auto BindGameKey = [this](const FKey& Key, void (ACityPlayerController::*Action)())
+	{
+		FInputKeyBinding Binding(FInputChord(Key), IE_Pressed);
+		Binding.KeyDelegate.GetDelegateForManualSet().BindWeakLambda(this, [this, Action]()
+		{
+			const AWindwardHUD* Hud = Cast<AWindwardHUD>(GetHUD());
+			if (!Hud || !Hud->IsMenuOpen())
+			{
+				(this->*Action)();
+			}
+		});
+		InputComponent->KeyBindings.Emplace(MoveTemp(Binding));
+	};
+	BindGameKey(EKeys::One, &ACityPlayerController::SelectBuildingMode);
+	BindGameKey(EKeys::Two, &ACityPlayerController::SelectRoadMode);
+	BindGameKey(EKeys::Three, &ACityPlayerController::SelectPowerLineMode);
+	BindGameKey(EKeys::Four, &ACityPlayerController::SelectHomesZoneMode);
+	BindGameKey(EKeys::Five, &ACityPlayerController::SelectIndustryZoneMode);
+	BindGameKey(EKeys::Six, &ACityPlayerController::SelectBulldozeMode);
+	BindGameKey(EKeys::Q, &ACityPlayerController::PreviousBuilding);
+	BindGameKey(EKeys::E, &ACityPlayerController::NextBuilding);
+	BindGameKey(EKeys::R, &ACityPlayerController::ToggleRotate);
+	BindGameKey(EKeys::SpaceBar, &ACityPlayerController::TogglePause);
+	BindGameKey(EKeys::T, &ACityPlayerController::CycleSpeed);
+	BindGameKey(EKeys::H, &ACityPlayerController::ToggleGameUI);
+	BindGameKey(EKeys::Zero, &ACityPlayerController::SelectInspectMode);
+	BindGameKey(EKeys::O, &ACityPlayerController::CycleOverlay);
+	BindGameKey(EKeys::G, &ACityPlayerController::ToggleGoalsPanel);
+	BindGameKey(EKeys::M, &ACityPlayerController::ToggleTownHallPanel);
+#if !UE_BUILD_SHIPPING
+	// Demo keys. The Controls page of the menu lists them under the same condition.
+	BindGameKey(EKeys::F9, &ACityPlayerController::WindwardNewGame);
+	BindGameKey(EKeys::F10, &ACityPlayerController::DemoCleanEnergy);
+#endif
 }
 
 void ACityPlayerController::EnsureAssetsLoaded()
@@ -194,6 +209,23 @@ void ACityPlayerController::CancelRoadDrag()
 		GhostBuildingActor->SetActorHiddenInGame(true);
 	}
 	ClearPlumePreview();
+}
+
+void ACityPlayerController::HandleEscape()
+{
+	AWindwardHUD* Hud = Cast<AWindwardHUD>(GetHUD());
+	if (Hud && Hud->IsMenuOpen())
+	{
+		Hud->MenuBack();
+	}
+	else if (Hud && CurrentMode == EPlacementMode::Inspect && !bIsDraggingRoad && !bIsDraggingArea)
+	{
+		Hud->OpenMenu();
+	}
+	else
+	{
+		CancelRoadDrag();
+	}
 }
 
 bool ACityPlayerController::TraceCursorToGround(FVector& OutHitLocation) const
@@ -299,21 +331,45 @@ void ACityPlayerController::Tick(float DeltaTime)
 
 	UpdatePlumePreview();
 
-	// Outline the selected building.
-	if (Simulation && SelectedBuildingId != INDEX_NONE)
+	UpdateSelectionOutline();
+}
+
+void ACityPlayerController::UpdateSelectionOutline()
+{
+	FWindwardBuilding Sel;
+	if (SelectedBuildingId != INDEX_NONE && Simulation && !Simulation->GetBuildingById(SelectedBuildingId, Sel))
 	{
-		FWindwardBuilding Sel;
-		if (Simulation->GetBuildingById(SelectedBuildingId, Sel))
+		SelectedBuildingId = INDEX_NONE;
+	}
+	if (SelectedBuildingId == OutlinedBuildingId)
+	{
+		return;
+	}
+	OutlinedBuildingId = SelectedBuildingId;
+	if (OutlineISM)
+	{
+		OutlineISM->ClearInstances();
+	}
+	if (SelectedBuildingId == INDEX_NONE || !Simulation)
+	{
+		return;
+	}
+	if (!OutlineISM)
+	{
+		OutlineISM = MakeMarkerISM(TEXT("SelectionOutline"), LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")), SelectionColor);
+		if (!OutlineISM)
 		{
-			const float Tile = GridManager->TileSize;
-			const FVector Center = GridManager->GridToWorld(Sel.Origin) + FVector((Sel.Size.X - 1) * Tile * 0.5f, (Sel.Size.Y - 1) * Tile * 0.5f, 6.0f);
-			const FVector Extent(Sel.Size.X * Tile * 0.5f, Sel.Size.Y * Tile * 0.5f, 2.0f);
-			DrawDebugBox(GetWorld(), Center, Extent, FColor(92, 214, 184), false, -1.0f, 0, 8.0f);
+			return;
 		}
-		else
-		{
-			SelectedBuildingId = INDEX_NONE;
-		}
+	}
+	// Four thin bars around the footprint. The engine cube is 100 units wide, centred on its origin.
+	const float Tile = GridManager->TileSize, Width = Tile * SelectionLineWidth;
+	const FVector Center = GridManager->GridToWorld(Sel.Origin) + FVector((Sel.Size.X - 1) * Tile * 0.5f, (Sel.Size.Y - 1) * Tile * 0.5f, Width * 0.5f + 2.0f);
+	const float HalfX = Sel.Size.X * Tile * 0.5f, HalfY = Sel.Size.Y * Tile * 0.5f;
+	for (const float Side : { -1.0f, 1.0f })
+	{
+		OutlineISM->AddInstance(FTransform(FRotator::ZeroRotator, Center + FVector(0.0f, Side * HalfY, 0.0f), FVector(2.0f * HalfX + Width, Width, Width) / 100.0f), true);
+		OutlineISM->AddInstance(FTransform(FRotator::ZeroRotator, Center + FVector(Side * HalfX, 0.0f, 0.0f), FVector(Width, 2.0f * HalfY + Width, Width) / 100.0f), true);
 	}
 }
 
@@ -980,7 +1036,7 @@ void ACityPlayerController::ResetTown()
 	SelectedBuildingId = INDEX_NONE;
 	ChosenOwner = EWindwardOwner::Town;
 	Simulation->ResetToStartingTown();
-	ShowMessage(TEXT("Demo reset to starting town."), FColor(160, 220, 255));
+	ShowMessage(TEXT("New game. The town is back at the start."), FColor(160, 220, 255));
 }
 
 void ACityPlayerController::DemoCleanEnergy()
@@ -1042,10 +1098,37 @@ void ACityPlayerController::ShowMessage(const FString& Text, const FColor& Color
 		Hud->PushToast(Text, FLinearColor(Color));
 		return;
 	}
-	if (GEngine)
+	UE_LOG(LogTemp, Warning, TEXT("No WindwardHUD to show this message: %s"), *Text);
+}
+
+UInstancedStaticMeshComponent* ACityPlayerController::MakeMarkerISM(const TCHAR* Name, UStaticMesh* Mesh, const FLinearColor& Color) const
+{
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AActor* Actor = GetWorld()->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, Params);
+	if (!Actor)
 	{
-		GEngine->AddOnScreenDebugMessage(0x5757B000ull, 3.0f, Color, Text);
+		return nullptr;
 	}
+	UInstancedStaticMeshComponent* ISM = NewObject<UInstancedStaticMeshComponent>(Actor, Name);
+	ISM->SetMobility(EComponentMobility::Movable);
+	ISM->SetStaticMesh(Mesh);
+	ISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	ISM->SetCastShadow(false);
+	Actor->SetRootComponent(ISM);
+	ISM->RegisterComponent();
+	Actor->AddInstanceComponent(ISM);
+	// Flat material: the ghost material isn't flagged for instanced meshes.
+	UMaterialInterface* Mat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/CityBuilder/Materials/M_WW_Flat.M_WW_Flat"));
+	if (!Mat)
+	{
+		Mat = GhostBuildingMaterial;
+	}
+	if (UMaterialInstanceDynamic* MID = Mat ? ISM->CreateAndSetMaterialInstanceDynamicFromMaterial(0, Mat) : nullptr)
+	{
+		MID->SetVectorParameterValue(TEXT("Color"), Color);
+	}
+	return ISM;
 }
 
 // ============================================================ Plume preview
@@ -1094,36 +1177,13 @@ void ACityPlayerController::UpdatePlumePreview()
 	}
 	LastPlumeKey = Key;
 
-	if (!PlumePreviewActor)
+	if (!PlumeISM)
 	{
 		EnsureAssetsLoaded();
-		FActorSpawnParameters Params;
-		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-		PlumePreviewActor = GetWorld()->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, Params);
-		if (!PlumePreviewActor)
+		PlumeISM = MakeMarkerISM(TEXT("PlumePreview"), RoadMesh, PlumePreviewColor);
+		if (!PlumeISM)
 		{
 			return;
-		}
-		PlumeISM = NewObject<UInstancedStaticMeshComponent>(PlumePreviewActor, TEXT("PlumePreview"));
-		PlumeISM->SetMobility(EComponentMobility::Movable);
-		PlumeISM->SetStaticMesh(RoadMesh);
-		PlumeISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-		PlumeISM->SetCastShadow(false);
-		PlumePreviewActor->SetRootComponent(PlumeISM);
-		PlumeISM->RegisterComponent();
-		PlumePreviewActor->AddInstanceComponent(PlumeISM);
-		// Flat material: the ghost material isn't flagged for instanced meshes.
-		UMaterialInterface* PlumeMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/CityBuilder/Materials/M_WW_Flat.M_WW_Flat"));
-		if (!PlumeMat)
-		{
-			PlumeMat = GhostBuildingMaterial;
-		}
-		if (PlumeMat)
-		{
-			if (UMaterialInstanceDynamic* MID = PlumeISM->CreateAndSetMaterialInstanceDynamicFromMaterial(0, PlumeMat))
-			{
-				MID->SetVectorParameterValue(TEXT("Color"), PlumePreviewColor);
-			}
 		}
 	}
 
@@ -1140,7 +1200,6 @@ void ACityPlayerController::UpdatePlumePreview()
 		const FVector Loc = GridManager->GridToWorld(Cells[i]) + FVector(0.0f, 0.0f, RoadElevationOffset + 4.0f);
 		PlumeISM->AddInstance(FTransform(FRotator::ZeroRotator, Loc, FVector(Tile * Scale / 100.0f, Tile * Scale / 100.0f, 1.0f)), true);
 	}
-	PlumePreviewActor->SetActorHiddenInGame(false);
 }
 
 void ACityPlayerController::ClearPlumePreview()

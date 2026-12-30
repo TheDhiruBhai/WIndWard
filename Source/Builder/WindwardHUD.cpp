@@ -7,6 +7,7 @@
 #include "GameFramework/PlayerController.h"
 #include "GridManager.h"
 #include "Kismet/GameplayStatics.h"
+#include "Kismet/KismetSystemLibrary.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Paths.h"
 #include "UnrealClient.h"
@@ -129,6 +130,7 @@ void AWindwardHUD::HandleGameEnded(bool bWon, const FText& Reason)
 void AWindwardHUD::HandleGameReset()
 {
 	bShowEndScreen = false;
+	MenuPage = EMenuPage::None;
 	Toasts.Reset();
 }
 
@@ -389,6 +391,127 @@ void AWindwardHUD::DrawHUD()
 		const float W = 180.0f * S, H = 30.0f * S, X = (Canvas->SizeX - W) * 0.5f, Y = 84.0f * S;
 		DrawCoverPanel(X, Y, W, H);
 		DrawTextButton(TEXT("Show the results"), X, Y, W, H, S, true, [this]() { bShowEndScreen = true; });
+	}
+
+	// Last, so nothing covers the way out.
+	{
+		const float W = 90.0f * S, H = 40.0f * S, X = Canvas->SizeX - W - 14.0f * S, Y = 14.0f * S;
+		DrawCoverPanel(X, Y, W, H);
+		DrawTextButton(TEXT("Menu"), X, Y, W, H, S, false, [this]() { OpenMenu(); });
+	}
+	if (IsMenuOpen())
+	{
+		DrawMenu(S);
+	}
+}
+
+void AWindwardHUD::SetMenuPage(EMenuPage Page)
+{
+	MenuPage = Page;
+	if (Simulation)
+	{
+		Simulation->SetMenuOpen(IsMenuOpen());
+	}
+}
+
+void AWindwardHUD::OpenMenu()
+{
+	bShowUI = true;
+	SetMenuPage(EMenuPage::Main);
+}
+
+void AWindwardHUD::MenuBack()
+{
+	SetMenuPage(MenuPage == EMenuPage::Main ? EMenuPage::None : EMenuPage::Main);
+}
+
+void AWindwardHUD::DrawMenu(float S)
+{
+	Buttons.Reset();
+	DrawPanel(0.0f, 0.0f, Canvas->SizeX, Canvas->SizeY, FLinearColor(0.0f, 0.0f, 0.0f, 0.55f));
+
+	struct FMenuButton { const TCHAR* Label; TFunction<void()> OnClick; };
+	const TCHAR* Title = TEXT("MENU");
+	const TCHAR* Text = TEXT("The game is paused.");
+	TArray<TPair<FString, FString>> Rows;
+	TArray<FMenuButton> Actions;
+	const TFunction<void()> Back = [this]() { MenuBack(); };
+	switch (MenuPage)
+	{
+	case EMenuPage::Controls:
+		Title = TEXT("CONTROLS");
+		Text = TEXT("");
+		Rows = {
+			{ TEXT("Move the view"), TEXT("W A S D, or drag with the middle mouse button") },
+			{ TEXT("Turn and tilt the view"), TEXT("Drag with the right mouse button") },
+			{ TEXT("Zoom"), TEXT("Mouse wheel") },
+			{ TEXT("Use the tool, or inspect a building"), TEXT("Left click") },
+			{ TEXT("Inspect"), TEXT("0") }, { TEXT("Build"), TEXT("1") }, { TEXT("Road"), TEXT("2") }, { TEXT("Power line"), TEXT("3") },
+			{ TEXT("Homes zone"), TEXT("4") }, { TEXT("Industry zone"), TEXT("5") }, { TEXT("Bulldoze"), TEXT("6") },
+			{ TEXT("Previous or next building"), TEXT("Q / E") }, { TEXT("Rotate the building"), TEXT("R") },
+			{ TEXT("Pause"), TEXT("Space") }, { TEXT("Game speed"), TEXT("T") }, { TEXT("Info views"), TEXT("O") },
+			{ TEXT("UN goals"), TEXT("G") }, { TEXT("Town Hall"), TEXT("M") }, { TEXT("Hide or show the panels"), TEXT("H") },
+			{ TEXT("Cancel the tool, or open the menu"), TEXT("Esc") } };
+#if !UE_BUILD_SHIPPING
+		// Demo keys, bound under the same condition in CityPlayerController.
+		Rows.Append({ { TEXT("Demo: new game at once"), TEXT("F9") }, { TEXT("Demo: clean energy"), TEXT("F10") } });
+#endif
+		Actions = { { TEXT("Back"), Back } };
+		break;
+	case EMenuPage::ConfirmNewGame:
+		Title = TEXT("START A NEW GAME?");
+		Text = TEXT("You lose this town. The game can't be saved.");
+		Actions = { { TEXT("Yes, start a new game"), [this]()
+		{
+			// The reset closes the menu.
+			if (ACityPlayerController* PC = Cast<ACityPlayerController>(PlayerOwner))
+			{
+				PC->WindwardNewGame();
+			}
+		} }, { TEXT("No, go back"), Back } };
+		break;
+	case EMenuPage::ConfirmQuit:
+		Title = TEXT("QUIT THE GAME?");
+		Text = TEXT("You lose this town. The game can't be saved.");
+		Actions = { { TEXT("Yes, quit"), [this]() { UKismetSystemLibrary::QuitGame(this, PlayerOwner, EQuitPreference::Quit, false); } }, { TEXT("No, go back"), Back } };
+		break;
+	default:
+		Actions = {
+			{ TEXT("Resume"), Back },
+			{ TEXT("Controls"), [this]() { SetMenuPage(EMenuPage::Controls); } },
+			{ TEXT("New game"), [this]() { SetMenuPage(EMenuPage::ConfirmNewGame); } },
+			{ TEXT("Quit"), [this]() { SetMenuPage(EMenuPage::ConfirmQuit); } } };
+		break;
+	}
+
+	UFont* Small = GEngine->GetSmallFont();
+	const float Pad = 24.0f * S, RowH = 21.0f * S, BtnH = 38.0f * S, BtnGap = 8.0f * S;
+	const float TextH = FCString::Strlen(Text) > 0 ? 28.0f * S : 0.0f;
+	const float W = (Rows.Num() > 0 ? 620.0f : 400.0f) * S;
+	const float H = 58.0f * S + TextH + Rows.Num() * RowH + 12.0f * S + Actions.Num() * (BtnH + BtnGap) + Pad - BtnGap;
+	const float X = (Canvas->SizeX - W) * 0.5f;
+	float Y = FMath::Max(10.0f * S, (Canvas->SizeY - H) * 0.42f);
+	DrawPanel(X, Y, W, H, FLinearColor(PanelColor.R, PanelColor.G, PanelColor.B, 0.97f));
+	DrawRect(AccentColor, X, Y, W, 3.0f * S);
+	DrawLabel(Title, X + Pad, Y + 18.0f * S, ColText, Small, 1.6f * S);
+	Y += 58.0f * S;
+	if (TextH > 0.0f)
+	{
+		DrawLabel(Text, X + Pad, Y, ColMuted, Small, S);
+		Y += TextH;
+	}
+	for (const TPair<FString, FString>& Row : Rows)
+	{
+		DrawRow(Row.Key, Row.Value, X + Pad, Y, W - 2.0f * Pad, ColText, ColMuted, S);
+		Y += RowH;
+	}
+	Y += 12.0f * S;
+	for (int32 i = 0; i < Actions.Num(); ++i)
+	{
+		// When it asks to confirm, the safe answer is the one that stands out.
+		const bool bConfirm = MenuPage == EMenuPage::ConfirmNewGame || MenuPage == EMenuPage::ConfirmQuit;
+		DrawTextButton(Actions[i].Label, X + Pad, Y, W - 2.0f * Pad, BtnH, S, i == (bConfirm ? 1 : 0), Actions[i].OnClick);
+		Y += BtnH + BtnGap;
 	}
 }
 
@@ -657,7 +780,7 @@ void AWindwardHUD::DrawToolbar(float S)
 	case EPlacementMode::ZoneHomes: Status = TEXT("Homes zone: click two corners over road-side cells"); break;
 	case EPlacementMode::ZoneIndustry: Status = TEXT("Industry zone: click two corners over road-side cells"); break;
 	case EPlacementMode::Bulldoze: Status = TEXT("Bulldoze: click two corners (or one cell twice).   Esc cancels"); StatusColor = ColWarn; break;
-	case EPlacementMode::Inspect: Status = TEXT("Inspect: hover a building for details | 1-6: Tools | Esc: Inspect"); break;
+	case EPlacementMode::Inspect: Status = TEXT("Inspect: hover a building for details | 1-6: Tools | Esc: Menu"); break;
 	}
 	float TW = 0.0f, TH = 0.0f;
 	GetTextSize(Status, TW, TH, Small, S);
@@ -1957,7 +2080,7 @@ void AWindwardHUD::DrawEndScreen(float S)
 	const float Pad = 24.0f * S, RowH = 21.0f * S, HeadH = 24.0f * S, SecGap = 14.0f * S, BtnH = 36.0f * S;
 	const float W = 860.0f * S, ColGap = 36.0f * S, ColW = (W - 2.0f * Pad - ColGap) * 0.5f;
 	// Left: election (if there was one) and carbon. Right: scores. Below, over both: the big moves and the question.
-	const float LeftH = (R.bElectionHeld ? HeadH + (2 + R.Votes.Num()) * RowH + SecGap : 0.0f) + HeadH + 3 * RowH;
+	const float LeftH = (R.bElectionHeld ? HeadH + (3 + R.Votes.Num()) * RowH + SecGap : 0.0f) + HeadH + 3 * RowH;
 	const float RightH = HeadH + (Scores.Goals.Num() + 2) * RowH;
 	const float TopH = 110.0f * S, ColumnsH = FMath::Max(LeftH, RightH) + SecGap;
 	const float MovesH = HeadH + FMath::Max(1, R.Moves.Num()) * RowH + SecGap;
@@ -1993,8 +2116,12 @@ void AWindwardHUD::DrawEndScreen(float S)
 		{
 			Row(FString::Printf(TEXT("   %s, %d people"), *V.Name.ToString(), V.People), FString::Printf(TEXT("%.1f"), V.Vote), V.People > 0 ? Grade(V.Vote, Needed) : ColMuted, ColMuted);
 		}
-		const float Tide = Simulation->GetGreenTideStrength();
-		Row(FString::Printf(TEXT("%s, taken off every vote"), *Simulation->GreenTideName.ToString()), FString::Printf(TEXT("%.2f of %.0f"), Tide, Simulation->GreenTideMax), Tide > 0.0f ? ColBad : ColText);
+		auto GroupRow = [&Row](const FText& Name, float Strength, float Max)
+		{
+			Row(FString::Printf(TEXT("%s, taken off every vote"), *Name.ToString()), FString::Printf(TEXT("%.2f of %.0f"), Strength, Max), Strength > 0.0f ? ColBad : ColText);
+		};
+		GroupRow(Simulation->OppositionName, Simulation->GetOppositionStrength(), Simulation->OppositionMax);
+		GroupRow(Simulation->GreenTideName, Simulation->GetGreenTideStrength(), Simulation->GreenTideMax);
 		RowY += SecGap;
 	}
 	Head(TEXT("CARBON"));

@@ -89,6 +89,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Plume Preview", meta = (ClampMin = "1"))
 	float PlumeFullSizeAt = 60.0f;
 
+	/** Outline around the selected building. Real meshes: debug drawing does not exist in Shipping builds. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Selection")
+	FLinearColor SelectionColor = FLinearColor(FColor(92, 214, 184));
+
+	/** Thickness of the outline, as a part of a cell. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Selection", meta = (ClampMin = "0.001"))
+	float SelectionLineWidth = 0.03f;
+
 	/** R toggles. Swaps the footprint's width and depth. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward")
 	bool bRotateBuilding = false;
@@ -210,7 +218,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Windward")
 	void ToggleGameUI();
 
-	/** F9, or WindwardNewGame in the console: resets the town and lets the player pick promises before the clock starts. */
+	/** F9 (not in Shipping builds), the menu, or WindwardNewGame in the console: resets the town and lets the player pick promises before the clock starts. */
 	UFUNCTION(Exec, BlueprintCallable, Category = "Windward")
 	void WindwardNewGame();
 
@@ -222,7 +230,7 @@ public:
 	UFUNCTION(Exec, BlueprintCallable, Category = "Windward")
 	void ResetDemoTown();
 
-	/** F10, or DemoCleanEnergy in the console: places 2 wind turbines and 1 solar plant and closes the coal plant by force. */
+	/** F10 (not in Shipping builds), or DemoCleanEnergy in the console: places 2 wind turbines and 1 solar plant and closes the coal plant by force. */
 	UFUNCTION(Exec, BlueprintCallable, Category = "Windward")
 	void DemoCleanEnergy();
 
@@ -245,6 +253,11 @@ private:
 	void UpdateRoadPreview(const FVector& GroundLocation);
 	void ApplyRoadTransformAndUV(AStaticMeshActor* RoadActor, UMaterialInstanceDynamic* RoadMID, const FIntPoint& StartCell, const FIntPoint& EndCell) const;
 	void HandleLeftClick();
+	/** Cancels the current tool. Without one, opens the menu, or goes back a step in it. */
+	void HandleEscape();
+	void UpdateSelectionOutline();
+	/** An empty set of flat-coloured mesh instances on its own actor. */
+	class UInstancedStaticMeshComponent* MakeMarkerISM(const TCHAR* Name, UStaticMesh* Mesh, const FLinearColor& Color) const;
 	void PlaceBuildingAtCell(const FIntPoint& Cell);
 	void HandleAreaClick(const FIntPoint& ClickedCell);
 	void ShowMessage(const FString& Text, const FColor& Color = FColor(255, 150, 120)) const;
@@ -267,7 +280,10 @@ private:
 	void ClearPlumePreview();
 
 	UPROPERTY()
-	TObjectPtr<AActor> PlumePreviewActor;
+	TObjectPtr<class UInstancedStaticMeshComponent> OutlineISM;
+
+	/** The building the outline is drawn around now. */
+	int32 OutlinedBuildingId = INDEX_NONE;
 
 	UPROPERTY()
 	TObjectPtr<class UInstancedStaticMeshComponent> PlumeISM;

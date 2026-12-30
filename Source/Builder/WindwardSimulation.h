@@ -1970,7 +1970,18 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Debug")
 	bool bShowDebugOnScreen = true;
 
-	/** Draws power lines, zones and pollution with debug lines (placeholder for overlays). */
+	/** Power line marks: the colour of a line with a power source, and of one without. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Visuals")
+	FLinearColor PoweredLineColor = FLinearColor(FColor(90, 220, 120));
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Visuals")
+	FLinearColor UnpoweredLineColor = FLinearColor(FColor(255, 90, 70));
+
+	/** Thickness of the marks, as a part of a cell. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Visuals", meta = (ClampMin = "0.001"))
+	float PowerMarkWidth = 0.01f;
+
+	/** Debug: wind arrows, pollution dots, and zones when the road grid is off. Debug lines do not exist in Shipping builds. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Debug")
 	bool bDrawDebugLayers = true;
 
@@ -2005,7 +2016,11 @@ public:
 	void SetPaused(bool bInPaused) { bPaused = bInPaused; }
 
 	UFUNCTION(BlueprintPure, Category = "Windward|Time")
-	bool IsPaused() const { return bPaused || bChoosingPromises || IsCardOpen(); }
+	bool IsPaused() const { return bPaused || bMenuOpen || bChoosingPromises || IsCardOpen(); }
+
+	/** The game menu holds the clock while it is open. Closing it leaves the player's own pause as it was. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Time")
+	void SetMenuOpen(bool bOpen) { bMenuOpen = bOpen; }
 
 	/** 1, 2, 4 or 8. */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Time")
@@ -2753,6 +2768,12 @@ private:
 	bool bRoadGridDirty = true;
 
 	UPROPERTY()
+	TObjectPtr<class UInstancedStaticMeshComponent> PoweredLineISM;
+
+	UPROPERTY()
+	TObjectPtr<class UInstancedStaticMeshComponent> UnpoweredLineISM;
+
+	UPROPERTY()
 	TObjectPtr<class UInstancedStaticMeshComponent> RoadGridEmptyISM;
 
 	UPROPERTY()
@@ -2760,6 +2781,8 @@ private:
 
 	UPROPERTY()
 	TObjectPtr<class UInstancedStaticMeshComponent> RoadGridIndustryISM;
+	/** Marks each power line green (has a source) or red. Real meshes, so they also show in Shipping builds. */
+	void RebuildPowerMarks();
 	void DrawDebugLayers() const;
 	void ShowDebugText() const;
 
@@ -2793,11 +2816,14 @@ private:
 	UPROPERTY()
 	FWindwardMetrics Metrics;
 	bool bPaused = false;
+	bool bMenuOpen = false;
 	float Speed = 1.0f;
 	float HourAccumulator = 0.0f;
 	float ExactHourOfDay = 8.5f;
 	int64 TotalHours = 0;
 	bool bNetworkDirty = true;
+	/** The coloured power line marks must be rebuilt. */
+	bool bPowerMarksDirty = true;
 	bool bEnvironmentDirty = true;
 	bool bGameOver = false;
 	/** Months in a row that ended past the debt limit. */
