@@ -1219,8 +1219,10 @@ namespace
 		SetCoalStage,
 		/** Open the retraining centre. */
 		OpenRetraining,
-		/** Run an information campaign in every district with homes. */
+		/** Run an information campaign in every district with homes. A retry leaves out the districts that already had one. */
 		RunCampaigns,
+		/** Paint an industry zone as big as a factory beside a powered road, on the first free spot whose noise reaches no home. */
+		ZoneIndustry,
 		/** Buy the flood defences, unless a card already did or the story events are off. */
 		BuildDefences
 	};
@@ -1287,6 +1289,25 @@ namespace
 				{ .Month = 24, .Action = EEconAction::BuildDefences, .bRetry = true },
 			};
 		};
+		// The balance plans of 2026-12-30: every step is tried again until it works, and turbines stay out of North Ridge.
+		auto Retry = [](TArray<FEconStep> Steps)
+		{
+			for (FEconStep& S : Steps)
+			{
+				S.bRetry = true;
+				S.bKeepOffProtected = true;
+			}
+			return Steps;
+		};
+		auto Place = [](int32 Month, const TCHAR* Building, EWindwardOwner Owner = EWindwardOwner::Town)
+		{
+			return FEconStep{ .Month = Month, .Action = EEconAction::PlaceAwayFromHomes, .Building = Building, .Owner = Owner };
+		};
+		auto Do = [](int32 Month, EEconAction Action) { return FEconStep{ .Month = Month, .Action = Action }; };
+		const TCHAR* Wind = TEXT("DA_CommunityWind");
+		const TArray<FName> CoalPromises = { TEXT("CloseCoal"), TEXT("CleanPower"), TEXT("ProtectNorthRidge") };
+		TArray<FEconStep> NewIndustry = CloseCoalSteps(true);
+		NewIndustry.Append({ Place(24, Wind, EWindwardOwner::Developer), Do(28, EEconAction::ZoneIndustry) });
 		const TMap<FName, int32> Defences = { { FName(TEXT("FloodForecast")), 0 } };
 		const TMap<FName, int32> NoDefences = { { FName(TEXT("FloodForecast")), 1 } };
 		static const TArray<FEconPlan> Plans = {
@@ -1313,7 +1334,34 @@ namespace
 			{ TEXT("DevTurbine"), { DevTurbine } },
 			{ TEXT("SharesTurbine"), { BorrowForShares, SharesTurbine } },
 			{ TEXT("CloseCoal"), CloseCoalSteps(false) },
-			{ TEXT("CloseCoalPromises"), CloseCoalSteps(true), 0, { TEXT("CloseCoal"), TEXT("CleanPower"), TEXT("ProtectNorthRidge") } },
+			{ TEXT("CloseCoalPromises"), CloseCoalSteps(true), 0, CoalPromises },
+			{ TEXT("NewIndustry"), Retry(NewIndustry), 0, CoalPromises },
+			{ TEXT("Mixed"), Retry({
+				Campaigns,
+				Grant,
+				{ .Month = 7, .Action = EEconAction::TakeLoan, .Amount = 4000 },
+				Place(7, Wind, EWindwardOwner::Community),
+				Place(12, TEXT("DA_Battery")),
+				Do(24, EEconAction::BuildDefences),
+				Coal(24, EWindwardCoalStage::Announced),
+				Do(25, EEconAction::OpenRetraining),
+				Place(26, Wind, EWindwardOwner::Developer),
+				Do(30, EEconAction::ZoneIndustry),
+				Coal(36, EWindwardCoalStage::Closed),
+				Coal(37, EWindwardCoalStage::Repurposed),
+			}) },
+			{ TEXT("Developer"), Retry({
+				Campaigns,
+				Place(3, Wind, EWindwardOwner::Developer),
+				Grant,
+				Place(8, TEXT("DA_Battery")),
+				Place(20, Wind, EWindwardOwner::Developer),
+				Do(24, EEconAction::BuildDefences),
+				Coal(24, EWindwardCoalStage::Announced),
+				Do(25, EEconAction::OpenRetraining),
+				Coal(36, EWindwardCoalStage::Closed),
+				Coal(37, EWindwardCoalStage::Repurposed),
+			}) },
 		};
 		return Plans;
 	}
@@ -1335,6 +1383,22 @@ namespace
 			}
 		}
 		return false;
+	}
+
+	/** True if a powered road runs along a whole side of this footprint, so every cell of it can be zoned. */
+	bool HasPoweredRoadBeside(const AWindwardSimulation& Sim, const FIntPoint& Origin, const FIntPoint& Size)
+	{
+		auto AllPowered = [&Sim](const FIntPoint& Start, const FIntPoint& Step, int32 Count)
+		{
+			for (int32 i = 0; i < Count; ++i)
+			{
+				const FIntPoint C = Start + Step * i;
+				if (!Sim.HasRoad(C) || !Sim.IsCellPowered(C)) return false;
+			}
+			return true;
+		};
+		return AllPowered(Origin + FIntPoint(0, -1), FIntPoint(1, 0), Size.X) || AllPowered(Origin + FIntPoint(0, Size.Y), FIntPoint(1, 0), Size.X)
+			|| AllPowered(Origin + FIntPoint(-1, 0), FIntPoint(0, 1), Size.Y) || AllPowered(Origin + FIntPoint(Size.X, 0), FIntPoint(0, 1), Size.Y);
 	}
 
 	bool IsInProtectableDistrict(const AWindwardSimulation& Sim, const FIntPoint& Origin)
@@ -1406,13 +1470,40 @@ namespace
 			for (int32 i = 0; i < Sim.GetDistrictStates().Num(); ++i)
 			{
 				FText Why;
-				if (Sim.GetDistrictStates()[i].Homes > 0 && !(Sim.CanRunCampaign(i, Why) && Sim.RunCampaign(i)))
+				const FWindwardDistrict& D = Sim.GetDistrictStates()[i];
+				if (D.Homes > 0 && D.LastCampaignMonth < Step.Month && !(Sim.CanRunCampaign(i, Why) && Sim.RunCampaign(i)))
 				{
 					LogFailure(FString::Printf(TEXT("no campaign in %s: %s"), *Sim.Districts[i].Name.ToString(), *Why.ToString()));
 					bAll = false;
 				}
 			}
 			return bAll;
+		}
+		if (Step.Action == EEconAction::ZoneIndustry)
+		{
+			UWindwardBuildingData* Factory = Sim.GrowFactory;
+			for (int32 Y = 0; Y < GridSize.Y && Factory; ++Y)
+			{
+				for (int32 X = 0; X < GridSize.X; ++X)
+				{
+					const FIntPoint Spot(X, Y), Size = Factory->Footprint;
+					FText Why;
+					if (!Sim.CanPlaceBuilding(Factory, Spot, false, Why, true) || !HasPoweredRoadBeside(Sim, Spot, Size) || IsHomeWithin(Sim, Spot, Size, Factory->NoiseRadius))
+					{
+						continue;
+					}
+					TArray<FIntPoint> Cells;
+					for (int32 i = 0; i < Size.X * Size.Y; ++i)
+					{
+						Cells.Add(Spot + FIntPoint(i % Size.X, i / Size.X));
+					}
+					const int32 Painted = Sim.PaintZone(Cells, EWindwardZone::Industry);
+					UE_LOG(LogTemp, Display, TEXT("WindwardEconTest: month %d, industry zone of %d cells at (%d,%d)"), Month, Painted, X, Y);
+					return Painted == Cells.Num();
+				}
+			}
+			LogFailure(TEXT("no room for an industry zone"));
+			return false;
 		}
 		const TObjectPtr<UWindwardBuildingData>* Found = BuildMenu.FindByPredicate(
 			[&Step](const TObjectPtr<UWindwardBuildingData>& D) { return D && D->GetName() == Step.Building; });
@@ -1512,7 +1603,7 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed, co
 	Simulation->SetEventChoices(Found->EventChoices, Found->bLastButton);
 
 	const FIntPoint GridSize(GridManager->GridSizeX, GridManager->GridSizeY);
-	FString Csv = TEXT("Month,Wind,Money,Net,CleanPercent,CO2Total,DemandMWh,CoalMWh,CleanMWh,Happiness,Workers,Employed,People,BlackoutHours,SoldMWh,LoanOwed,EnergyPoorPercent,AverageBillPercent,JobsFossil,JobsIndustry,JobsConstruction,JobsCleanOps,JobsServices,Retrained,Support,Awareness,Approval,Opposition,GreenTide,SDG7,SDG9,SDG11,SDG13,Quotient\n");
+	FString Csv = TEXT("Month,Wind,Money,Net,CleanPercent,CO2Total,DemandMWh,CoalMWh,CleanMWh,Happiness,Workers,Employed,People,BlackoutHours,SoldMWh,LoanOwed,EnergyPoorPercent,AverageBillPercent,JobsFossil,JobsIndustry,JobsConstruction,JobsCleanOps,JobsServices,Retrained,Support,Awareness,Approval,Opposition,GreenTide,SDG7,SDG9,SDG11,SDG13,Quotient,LowestMoney\n");
 	FString LedgerCsv = TEXT("Month,Key,Amount,OneOff\n");
 	int32 Rows = 0;
 	TArray<FEconStep> StepsLeft = Found->Steps;
@@ -1520,6 +1611,8 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed, co
 	while (true)
 	{
 		const int32 Month = Rows + 1;
+		// Lowest coins in this month: after the cards that opened it, after each step and at its end.
+		int32 LowestMoney = Simulation->GetMetrics().Money;
 		for (int32 i = 0; i < StepsLeft.Num();)
 		{
 			const FEconStep Step = StepsLeft[i];
@@ -1529,6 +1622,11 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed, co
 				continue;
 			}
 			const bool bWorked = RunEconStep(*Simulation, Step, Month, BuildMenu, GridSize);
+			LowestMoney = FMath::Min(LowestMoney, Simulation->GetMetrics().Money);
+			if (bWorked && Step.bRetry)
+			{
+				UE_LOG(LogTemp, Display, TEXT("WindwardEconTest: month %d, step %d planned for month %d done"), Month, static_cast<int32>(Step.Action), Step.Month);
+			}
 			if (!bWorked && Step.bRetry)
 			{
 				++i;
@@ -1543,10 +1641,10 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed, co
 		}
 		const FWindwardMonthReport R = Simulation->GetLastMonthReport();
 		const FWindwardScores Scores = Simulation->GetScores();
-		Csv += FString::Printf(TEXT("%d,%s,%d,%d,%.1f,%.2f,%.2f,%.2f,%.2f,%.1f,%d,%d,%d,%d,%.2f,%.2f,%.1f,%.2f,%d,%d,%d,%d,%d,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.1f,%.1f,%.1f,%.1f,%.1f\n"), R.Month, EconWindName(R.Wind), R.Money, R.Net,
+		Csv += FString::Printf(TEXT("%d,%s,%d,%d,%.1f,%.2f,%.2f,%.2f,%.2f,%.1f,%d,%d,%d,%d,%.2f,%.2f,%.1f,%.2f,%d,%d,%d,%d,%d,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.1f,%.1f,%.1f,%.1f,%.1f,%d\n"), R.Month, EconWindName(R.Wind), R.Money, R.Net,
 			R.CleanPercent, R.CO2TotalTonnes, R.DemandMWh, R.CoalMWh, R.CleanMWh, R.Happiness, R.Workers, R.Employed, R.People, R.BlackoutHours, R.SoldMWh, R.LoanOwed, R.EnergyPoorPercent, R.AverageBillPercent,
 			R.Jobs.Fossil, R.Jobs.Industry, R.Jobs.Construction, R.Jobs.CleanOperations, R.Jobs.Services, R.Retrained, R.Support, R.Awareness, R.Approval, R.Opposition, R.GreenTide,
-			Scores.GetGoal(7), Scores.GetGoal(9), Scores.GetGoal(11), Scores.GetGoal(13), Scores.Quotient);
+			Scores.GetGoal(7), Scores.GetGoal(9), Scores.GetGoal(11), Scores.GetGoal(13), Scores.Quotient, FMath::Min(LowestMoney, R.Money));
 		const FWindwardLedger Ledger = Simulation->GetLastLedger();
 		for (const FWindwardLedgerLine& L : Ledger.Lines)
 		{
