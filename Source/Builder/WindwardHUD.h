@@ -34,7 +34,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|UI")
 	bool bShowTownHallPanel = false;
 
-	/** Open tab of the Town Hall panel, counted from 0 (Money, Funding, Districts, Politics). */
+	/** Open tab of the Town Hall panel, counted from 0 (Money, Funding, Districts, Politics, Events). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|UI", meta = (ClampMin = "0"))
 	int32 TownHallTab = 0;
 

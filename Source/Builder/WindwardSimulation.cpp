@@ -64,6 +64,7 @@ AWindwardSimulation::AWindwardSimulation()
 	AddDistrict(LOCTEXT("HarbourOldTown", "Harbour Old Town"), FIntPoint(14, 0), FIntPoint(20, Far), 50.0f, FLinearColor(0.08f, 0.28f, 0.50f));
 	AddDistrict(LOCTEXT("IndustrialQuarter", "Industrial Quarter"), FIntPoint(21, 0), FIntPoint(Far, Far), 45.0f, FLinearColor(0.45f, 0.14f, 0.10f));
 	OppositionName = LOCTEXT("OppositionName", "Keep Windward Working");
+	RiversideName = LOCTEXT("Riverside", "Riverside");
 
 	auto AddPromise = [this](const TCHAR* Id, EWindwardPromiseRule Rule, const FText& Title, const FText& Detail, float Target = 0.0f) -> FWindwardPromiseInfo&
 	{
@@ -83,6 +84,7 @@ AWindwardSimulation::AWindwardSimulation()
 	AddPromise(TEXT("CleanPower"), EWindwardPromiseRule::CleanPower, LOCTEXT("PromClean", "{0}% clean power"), LOCTEXT("PromCleanD", "Average of the final year"), 50.0f);
 	AddPromise(TEXT("CloseCoal"), EWindwardPromiseRule::CloseCoal, LOCTEXT("PromCoal", "Close coal"), LOCTEXT("PromCoalD", "You close the plant before a climate emergency does"));
 	AddPromise(TEXT("ProtectNorthRidge"), EWindwardPromiseRule::ProtectDistrict, LOCTEXT("PromRidge", "Protect North Ridge"), LOCTEXT("PromRidgeD", "No wind, solar or battery placed there")).District = 0;
+	AddPromise(TEXT("FloodProof"), EWindwardPromiseRule::FloodProof, LOCTEXT("PromFlood", "Flood-proof Riverside"), LOCTEXT("PromFloodD", "Defences finished before the flood"));
 
 	auto AddEvent = [this](const TCHAR* Id, int32 Month, EWindwardEventType Type, const FText& Title, const FText& Text) -> FWindwardStoryEvent&
 	{
@@ -110,8 +112,30 @@ AWindwardSimulation::AWindwardSimulation()
 	AddButton(AddEvent(TEXT("CalmForecast"), 19, EWindwardEventType::Message, LOCTEXT("EvForecast", "Weather forecast"),
 		LOCTEXT("EvForecastT", "Forecasters expect a long calm spell: hardly any wind for two months, starting next month. Turbines will make very little power.")),
 		LOCTEXT("EvOk", "OK"));
-	AddEvent(TEXT("CalmSpell"), 20, EWindwardEventType::CalmSpell, LOCTEXT("EvCalm", "Calm spell"),
-		LOCTEXT("EvCalmT", "The wind has died down, and it will stay calm for two months.")).Months = 2;
+	FWindwardStoryEvent& Calm = AddEvent(TEXT("CalmSpell"), 20, EWindwardEventType::CalmSpell, LOCTEXT("EvCalm", "Calm spell"),
+		LOCTEXT("EvCalmT", "The wind has died down, and it will stay calm for two months."));
+	Calm.Months = 2;
+	Calm.ShownFromMonth = 19;
+	FWindwardStoryEvent& FloodForecast = AddEvent(TEXT("FloodForecast"), 24, EWindwardEventType::Message, LOCTEXT("EvFloodForecast", "Flood forecast"),
+		LOCTEXT("EvFloodForecastT", "Forecasters expect the river to flood Riverside in a year, in December 2027. Repairs would cost 2,000 coins, and the homes, the school and the clinic there would have no power for a month. Defences take two months and must be finished before then. You can also build them later, in the Events tab of the Town Hall."));
+	AddButton(FloodForecast, LOCTEXT("EvFloodBuild", "Build defences, {0} coins"));
+	FloodForecast.Buttons[0].bBuildsDefences = true;
+	AddButton(FloodForecast, LOCTEXT("EvFloodLater", "Not now"));
+	FWindwardStoryEvent& Flood = AddEvent(TEXT("Flood"), 36, EWindwardEventType::Flood, LOCTEXT("EvFlood", "Flood"),
+		LOCTEXT("EvFloodT", "The river has burst its banks. Riverside is under water and has no power this month, and the repairs are expensive."));
+	Flood.ShownFromMonth = 24;
+	Flood.Cost = 2000;
+	Flood.Support = -5;
+	// Off, and without a month: nobody has decided yet when these two should happen.
+	FWindwardStoryEvent& Heat = AddEvent(TEXT("Heatwave"), 0, EWindwardEventType::Heatwave, LOCTEXT("EvHeat", "Heatwave"),
+		LOCTEXT("EvHeatT", "It is hot, and everyone runs fans and coolers in the evening. Homes near a park stay cooler and need less."));
+	Heat.bEnabled = false;
+	Heat.Amount = 0.2f;
+	FWindwardStoryEvent& Fuel = AddEvent(TEXT("FuelShock"), 0, EWindwardEventType::FuelShock, LOCTEXT("EvFuel", "Fuel shock"),
+		LOCTEXT("EvFuelT", "The price of coal has jumped, and traders expect it to stay high for a year."));
+	Fuel.bEnabled = false;
+	Fuel.Amount = 0.25f;
+	Fuel.Months = 12;
 
 #if WITH_EDITORONLY_DATA
 	// The simulation runs the whole city, so World Partition must never stream it out.
@@ -294,6 +318,15 @@ void AWindwardSimulation::StartNewGame()
 	ActiveEvents.Reset();
 	EventChoices.Reset();
 	bAnswerEvents = false;
+	DefencesReadyAtHour = -1;
+	bFlooded = false;
+	for (const FWindwardStoryEvent& E : StoryEvents)
+	{
+		if (E.bEnabled && E.Month < 2)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("Windward event %s is on, but needs a month of 2 or later to start."), *E.Id.ToString());
+		}
+	}
 	bRetrainingOpen = false;
 	Retrained = 0;
 	MonthDemandKWh = 0.0f;
@@ -1457,6 +1490,11 @@ bool AWindwardSimulation::CanPickPromise(FName Id, FText& OutReason) const
 		OutReason = LOCTEXT("PromiseLate", "Only at the start of a game.");
 		return false;
 	}
+	if (Info->Rule == EWindwardPromiseRule::FloodProof && !GetComingFlood())
+	{
+		OutReason = LOCTEXT("PromiseNoFlood", "No flood in this game.");
+		return false;
+	}
 	for (const FWindwardPromise& P : Promises)
 	{
 		if (P.Id == Id)
@@ -1580,6 +1618,8 @@ EWindwardPromiseState AWindwardSimulation::JudgePromise(const FWindwardPromiseIn
 		return IsCoalClosedByTown() ? EWindwardPromiseState::Kept : NotYet;
 	case EWindwardPromiseRule::ProtectDistrict:
 		return DistrictsWithNewPower.Contains(Info.District) ? EWindwardPromiseState::Broken : KeptSoFar;
+	case EWindwardPromiseRule::FloodProof:
+		return bFlooded ? EWindwardPromiseState::Broken : AreDefencesFinished() ? EWindwardPromiseState::Kept : NotYet;
 	default:
 		return NotYet;
 	}
@@ -1757,7 +1797,9 @@ float AWindwardSimulation::GetCoalMaxKW(const FWindwardBuilding& Plant) const
 void AWindwardSimulation::StepEvents()
 {
 	const int32 Month = CurrentLedger.Month;
-	ActiveEvents.RemoveAll([Month](const FWindwardActiveEvent& A) { return A.LastMonth < Month; });
+	const int32 Ended = ActiveEvents.RemoveAll([Month](const FWindwardActiveEvent& A) { return A.LastMonth < Month; });
+	// The streetlights in Riverside come back on after a flood.
+	bNetworkDirty |= Ended > 0;
 	if (!bStoryEvents)
 	{
 		return;
@@ -1765,14 +1807,14 @@ void AWindwardSimulation::StepEvents()
 	for (int32 i = 0; i < StoryEvents.Num(); ++i)
 	{
 		const FWindwardStoryEvent& E = StoryEvents[i];
-		if (E.Month != Month)
+		if (!E.bEnabled || E.Month != Month)
 		{
 			continue;
 		}
 		bool bHasFreeButton = false;
 		for (int32 Button = 0; Button < FMath::Min(E.Buttons.Num(), MaxEventButtons); ++Button)
 		{
-			bHasFreeButton |= E.Buttons[Button].Cost <= 0;
+			bHasFreeButton |= GetEventButtonCost(E.Buttons[Button]) <= 0;
 		}
 		if (bHasFreeButton)
 		{
@@ -1784,7 +1826,10 @@ void AWindwardSimulation::StepEvents()
 		{
 			UE_LOG(LogTemp, Warning, TEXT("Windward event %s has no free button, so it starts without a card."), *E.Id.ToString());
 		}
-		Say(*E.Title.ToString(), *E.Text.ToString(), NAME_None);
+		if (E.Type != EWindwardEventType::Flood || !AreDefencesFinished())
+		{
+			Say(*E.Title.ToString(), *E.Text.ToString(), NAME_None);
+		}
 		StartEvent(E, E.Months);
 	}
 	if (bAnswerEvents)
@@ -1798,6 +1843,31 @@ void AWindwardSimulation::StartEvent(const FWindwardStoryEvent& Event, int32 Mon
 	if (Event.Type == EWindwardEventType::Message)
 	{
 		return;
+	}
+	if (Event.Type == EWindwardEventType::Flood)
+	{
+		if (AreDefencesFinished())
+		{
+			Say(*Event.Title.ToString(), *FString::Printf(TEXT("The river rose, but the defences held. %s stayed dry."), *RiversideName.ToString()), NAME_None);
+			return;
+		}
+		bFlooded = true;
+		bNetworkDirty = true;
+		// The town has to pay this even if it has to go into debt.
+		AddLedger(TEXT("FloodRepairs"), LOCTEXT("LedgerFlood", "Flood repairs"), -Event.Cost, true);
+		TSet<int32> Hit;
+		for (int32 Y = RiversideMinCell.Y; Y <= RiversideMaxCell.Y; ++Y)
+		{
+			for (int32 X = RiversideMinCell.X; X <= RiversideMaxCell.X; ++X)
+			{
+				const int32 District = InBounds(FIntPoint(X, Y)) ? GetDistrictAt(FIntPoint(X, Y)) : INDEX_NONE;
+				if (District != INDEX_NONE && !Hit.Contains(District))
+				{
+					Hit.Add(District);
+					AddSupport(FIntPoint(X, Y), Event.Support, Event.Title);
+				}
+			}
+		}
 	}
 	FWindwardActiveEvent& A = ActiveEvents.AddDefaulted_GetRef();
 	A.Type = Event.Type;
@@ -1815,6 +1885,10 @@ bool AWindwardSimulation::CanPickEventButton(int32 Button, FText& OutReason) con
 	{
 		OutReason = LOCTEXT("EventNoButton", "No such choice.");
 		return false;
+	}
+	if (E->Buttons[Button].bBuildsDefences)
+	{
+		return CanBuildDefences(OutReason);
 	}
 	const int32 Cost = E->Buttons[Button].Cost;
 	if (Cost > 0 && Metrics.Money < Cost)
@@ -1837,8 +1911,12 @@ bool AWindwardSimulation::PickEventButton(int32 Button)
 	const FWindwardStoryEvent& E = StoryEvents[EventQueue[0]];
 	EventQueue.RemoveAt(0);
 	const FWindwardEventButton& B = E.Buttons[Button];
-	UE_LOG(LogTemp, Display, TEXT("Windward event, month %d | %s: picked \"%s\""), CurrentLedger.Month, *E.Id.ToString(), *FText::Format(B.Label, B.Cost).ToString());
-	if (B.Cost > 0)
+	UE_LOG(LogTemp, Display, TEXT("Windward event, month %d | %s: picked \"%s\""), CurrentLedger.Month, *E.Id.ToString(), *FText::Format(B.Label, GetEventButtonCost(B)).ToString());
+	if (B.bBuildsDefences)
+	{
+		BuildDefences();
+	}
+	else if (B.Cost > 0)
 	{
 		TrySpend(B.Cost, E.Id, E.Title);
 	}
@@ -1856,8 +1934,96 @@ void AWindwardSimulation::AnswerEvents()
 			continue;
 		}
 		// Too expensive: every card has a free button.
-		PickEventButton(E->Buttons.IndexOfByPredicate([](const FWindwardEventButton& B) { return B.Cost <= 0; }));
+		PickEventButton(E->Buttons.IndexOfByPredicate([this](const FWindwardEventButton& B) { return GetEventButtonCost(B) <= 0; }));
 	}
+}
+
+bool AWindwardSimulation::IsEventForecast(const FWindwardStoryEvent& Event) const
+{
+	return bStoryEvents && Event.bEnabled && Event.Month > CurrentLedger.Month && Event.ShownFromMonth > 0 && CurrentLedger.Month >= Event.ShownFromMonth;
+}
+
+bool AWindwardSimulation::SetEventMonth(FName Id, int32 Month)
+{
+	FWindwardStoryEvent* E = StoryEvents.FindByPredicate([Id](const FWindwardStoryEvent& Row) { return Row.Id == Id; });
+	if (!E)
+	{
+		return false;
+	}
+	E->Month = FMath::Max(0, Month);
+	E->bEnabled = Month > 0;
+	return true;
+}
+
+const FWindwardStoryEvent* AWindwardSimulation::GetComingFlood() const
+{
+	const FWindwardStoryEvent* Next = nullptr;
+	for (const FWindwardStoryEvent& E : StoryEvents)
+	{
+		if (bStoryEvents && E.bEnabled && E.Type == EWindwardEventType::Flood && E.Month > CurrentLedger.Month && (!Next || E.Month < Next->Month))
+		{
+			Next = &E;
+		}
+	}
+	return Next;
+}
+
+bool AWindwardSimulation::CanBuildDefences(FText& OutReason) const
+{
+	if (bGameOver)
+	{
+		OutReason = LOCTEXT("DefenceGameOver", "The game is over.");
+		return false;
+	}
+	if (AreDefencesBought())
+	{
+		OutReason = AreDefencesFinished() ? LOCTEXT("DefenceDone", "Already finished.") : LOCTEXT("DefenceBusy", "Already being built.");
+		return false;
+	}
+	const FWindwardStoryEvent* Flood = GetComingFlood();
+	if (!Flood || !IsEventForecast(*Flood))
+	{
+		OutReason = LOCTEXT("DefenceNoFlood", "No flood is forecast.");
+		return false;
+	}
+	// The flood comes in the first hour of its month.
+	if (TotalHours + DefenceMonths * HoursPerMonth() > static_cast<int64>(Flood->Month - 1) * HoursPerMonth())
+	{
+		OutReason = FText::Format(LOCTEXT("DefenceLate", "Too late: they take {0} months."), DefenceMonths);
+		return false;
+	}
+	if (Metrics.Money < DefenceCost)
+	{
+		OutReason = LOCTEXT("DefenceNoMoney", "Not enough money.");
+		return false;
+	}
+	OutReason = FText::GetEmpty();
+	return true;
+}
+
+bool AWindwardSimulation::BuildDefences()
+{
+	FText Reason;
+	if (!CanBuildDefences(Reason) || !TrySpend(DefenceCost, TEXT("Defences"), LOCTEXT("LedgerDefences", "Flood defences")))
+	{
+		UE_LOG(LogTemp, Display, TEXT("Windward defences, month %d | not built: %s"), CurrentLedger.Month, *Reason.ToString());
+		return false;
+	}
+	DefencesReadyAtHour = TotalHours + DefenceMonths * HoursPerMonth();
+	UE_LOG(LogTemp, Display, TEXT("Windward defences, month %d | building starts, %d months"), CurrentLedger.Month, DefenceMonths);
+	return true;
+}
+
+int32 AWindwardSimulation::GetDefenceMonthsLeft() const
+{
+	return AreDefencesBought() ? FMath::DivideAndRoundUp(static_cast<int32>(FMath::Max<int64>(0, DefencesReadyAtHour - TotalHours)), HoursPerMonth()) : 0;
+}
+
+bool AWindwardSimulation::IsUnderWater(const FWindwardBuilding& B) const
+{
+	return FindActiveEvent(EWindwardEventType::Flood)
+		&& B.Origin.X <= RiversideMaxCell.X && B.Origin.X + B.Size.X > RiversideMinCell.X
+		&& B.Origin.Y <= RiversideMaxCell.Y && B.Origin.Y + B.Size.Y > RiversideMinCell.Y;
 }
 
 // ============================================================ Simulation: hour
@@ -1891,7 +2057,7 @@ void AWindwardSimulation::StepHour()
 	const float Sun = IsDaylight(Hour) ? SolarDaylightFactor : 0.0f;
 	const float WindF = WindFactor();
 	const bool bEvening = IsEvening(Hour);
-	auto UseNow = [this, bEvening](const FWindwardBuilding& B) { return PowerUse(B) + (bEvening ? HomeLightingUse(B) : 0.0f); };
+	auto UseNow = [this, bEvening](const FWindwardBuilding& B) { return UseAt(B, bEvening); };
 	// The only place energy and CO2 are scaled up to a calendar month. Live kW and battery charge stay unscaled.
 	const float Scale = MonthScale();
 
@@ -1912,19 +2078,34 @@ void AWindwardSimulation::StepHour()
 	Nets.SetNum(NetworkHasSource.Num());
 	if (bEvening)
 	{
+		const FWindwardActiveEvent* Heat = FindActiveEvent(EWindwardEventType::Heatwave);
 		for (int32 i = 0; i < Nets.Num(); ++i)
 		{
-			Nets[i].Streetlights = NetworkStreetlights[i] * StreetlightKW;
+			Nets[i].Streetlights = NetworkStreetlights[i] * StreetlightKW * (Heat ? 1.0f + Heat->Amount : 1.0f);
 			Nets[i].Demand = Nets[i].Streetlights;
 		}
 	}
 
+	float UnderWaterKW = 0.0f;
+	bool bFloodBlackout = false;
 	for (int32 i = 0; i < Buildings.Num(); ++i)
 	{
 		FWindwardBuilding& B = Buildings[i];
 		B.bDark = false;
 		if (B.NetworkId == INDEX_NONE || !B.IsBuilt())
 		{
+			continue;
+		}
+		if (IsUnderWater(B))
+		{
+			// Cut off from the network, however much power there is.
+			if (const float Use = UseNow(B); Use > 0.0f)
+			{
+				B.bDark = true;
+				++B.BlackoutHoursThisMonth;
+				UnderWaterKW += Use;
+				bFloodBlackout |= B.bConnectedToPower || B.bEverPowered;
+			}
 			continue;
 		}
 		FNet& Net = Nets[B.NetworkId];
@@ -1952,8 +2133,8 @@ void AWindwardSimulation::StepHour()
 	}
 
 	float TotDemand = 0, TotClean = 0, TotBatt = 0, TotCoal = 0, TotShort = 0, TotLightsOff = 0, TotWaste = 0, BattStored = 0, BattCap = 0;
-	bool bAnyBlackout = false;
-	/** A blackout that is not the boiler failure's fault. */
+	bool bAnyBlackout = bFloodBlackout;
+	/** A blackout because the town is short of power, but not through the boiler failure. */
 	bool bOwnBlackout = false;
 	const FWindwardActiveEvent* Boiler = FindActiveEvent(EWindwardEventType::BoilerFailure);
 	auto GoesDarkFirst = [this, Boiler](const FWindwardBuilding& B) { return Boiler && GetDistrictAt(B.Origin) == Boiler->District; };
@@ -2096,11 +2277,16 @@ void AWindwardSimulation::StepHour()
 	{
 		++MonthBlackoutHours;
 	}
+	bMonthPromiseBlackout |= bOwnBlackout || bFloodBlackout;
 	if (bOwnBlackout)
 	{
-		bMonthPromiseBlackout = true;
 		Say(TEXT("Field note"), TEXT("The sun set and the wind dropped, so the lights went out. A battery stores spare daytime power for nights like this."), TEXT("FirstBlackout"));
 	}
+
+	// Wanted but not delivered.
+	MonthDemandKWh += UnderWaterKW * Scale;
+	TotDemand += UnderWaterKW;
+	TotShort += UnderWaterKW;
 
 	Metrics.DemandKW = TotDemand;
 	Metrics.SunAndWindKW = TotClean;
@@ -2151,7 +2337,8 @@ void AWindwardSimulation::StepMonth()
 	const int64 EndedMonthHour = TotalHours - 1;
 	const int32 HoursInEndedMonth = HoursSimulatedInMonthOf(EndedMonthHour);
 	const int32 YearsIn = static_cast<int32>(EndedMonthHour / HoursPerMonth()) / 12;
-	const float FuelPrice = CoalFuelCostPerMWh * FMath::Pow(1.0f + FuelPriceRisePerYear, static_cast<float>(YearsIn));
+	const FWindwardActiveEvent* FuelShock = FindActiveEvent(EWindwardEventType::FuelShock);
+	const float FuelPrice = CoalFuelCostPerMWh * FMath::Pow(1.0f + FuelPriceRisePerYear, static_cast<float>(YearsIn)) * (FuelShock ? 1.0f + FuelShock->Amount : 1.0f);
 	const int32 Tax = TaxPerEmployedWorker * Metrics.Employed;
 	const float CoalFuel = MonthCoalKWh / 1000.0f * FuelPrice;
 	float Business = 0.0f;
@@ -2442,10 +2629,12 @@ void AWindwardSimulation::RebuildNetworks()
 
 	TArray<int32> RoadCells;
 	RoadCells.SetNumZeroed(NextNet);
+	const bool bFloodNow = FindActiveEvent(EWindwardEventType::Flood) != nullptr;
 	for (const TPair<FIntPoint, uint8>& P : RoadLayer.Cells)
 	{
 		const int32 Net = NetworkOf.Get(P.Key);
-		if (Net != INDEX_NONE)
+		// Streetlights under water are off.
+		if (Net != INDEX_NONE && !(bFloodNow && IsInRiverside(P.Key)))
 		{
 			++RoadCells[Net];
 		}
@@ -2993,7 +3182,7 @@ float AWindwardSimulation::GetOutputNowKW(int32 BuildingId) const
 	{
 		return B->IsCoalRunning() ? Metrics.FromCoalKW : 0.0f;
 	}
-	return OutputNow(*B, IsDaylight(Metrics.Hour) ? SolarDaylightFactor : 0.0f, WindFactor());
+	return IsUnderWater(*B) ? 0.0f : OutputNow(*B, IsDaylight(Metrics.Hour) ? SolarDaylightFactor : 0.0f, WindFactor());
 }
 
 float AWindwardSimulation::GetCarbonPaybackMonths(int32 BuildingId) const
@@ -3179,6 +3368,39 @@ float AWindwardSimulation::HomeLightingUse(const FWindwardBuilding& B) const
 	return B.Data->Role == EWindwardRole::Home && B.bLivedIn && B.IsBuilt() ? HomeLightingKW * GetHouseholds(B) : 0.0f;
 }
 
+float AWindwardSimulation::UseAt(const FWindwardBuilding& B, bool bEvening) const
+{
+	if (!bEvening)
+	{
+		return PowerUse(B);
+	}
+	const float Use = PowerUse(B) + HomeLightingUse(B);
+	const FWindwardActiveEvent* Heat = FindActiveEvent(EWindwardEventType::Heatwave);
+	if (!Heat || Use <= 0.0f)
+	{
+		return Use;
+	}
+	bool bNearPark = false;
+	if (B.Data->Role == EWindwardRole::Home)
+	{
+		for (const FWindwardBuilding& Park : Buildings)
+		{
+			if (Park.Data->Role != EWindwardRole::Park || !Park.IsBuilt())
+			{
+				continue;
+			}
+			for (int32 Y = B.Origin.Y; Y < B.Origin.Y + B.Size.Y; ++Y)
+			{
+				for (int32 X = B.Origin.X; X < B.Origin.X + B.Size.X; ++X)
+				{
+					bNearPark |= RingDistance(Park, FIntPoint(X, Y)) <= HeatParkRadius;
+				}
+			}
+		}
+	}
+	return Use * (1.0f + Heat->Amount * (bNearPark ? HeatParkShare : 1.0f));
+}
+
 int32 AWindwardSimulation::GetHouseholds(const FWindwardBuilding& B) const
 {
 	return FMath::Max(1, B.Data->Residents / FMath::Max(1, ResidentsPerHousehold));
@@ -3191,14 +3413,15 @@ float AWindwardSimulation::GetTownDemandKW(bool bEvening) const
 	{
 		if (B.NetworkId != INDEX_NONE)
 		{
-			Total += PowerUse(B) + (bEvening ? HomeLightingUse(B) : 0.0f);
+			Total += UseAt(B, bEvening);
 		}
 	}
 	if (bEvening)
 	{
+		const FWindwardActiveEvent* Heat = FindActiveEvent(EWindwardEventType::Heatwave);
 		for (const int32 Count : NetworkStreetlights)
 		{
-			Total += Count * StreetlightKW;
+			Total += Count * StreetlightKW * (Heat ? 1.0f + Heat->Amount : 1.0f);
 		}
 	}
 	return Total;
@@ -4868,8 +5091,8 @@ void AWindwardSimulation::RefreshOverlay()
 	if (OverlayISMs.Num() == 0)
 	{
 		UStaticMesh* Plane = LoadObject<UStaticMesh>(nullptr, GPlanePath);
-		// The District view uses one mesh per district instead.
-		for (int32 i = 0; i < FMath::Max(5, Districts.Num()); ++i)
+		// The District view uses one mesh per district instead, and the last one for the outline of Riverside.
+		for (int32 i = 0; i < FMath::Max(5, Districts.Num()) + 1; ++i)
 		{
 			UInstancedStaticMeshComponent* ISM = NewObject<UInstancedStaticMeshComponent>(this, *FString::Printf(TEXT("Overlay%d"), i));
 			ISM->SetupAttachment(RootComponent);
@@ -4901,7 +5124,7 @@ void AWindwardSimulation::RefreshOverlay()
 			}
 			if (MID)
 			{
-				MID->SetVectorParameterValue(TEXT("Color"), bDistricts ? (Districts.IsValidIndex(i) ? Districts[i].Color : FLinearColor::Black)
+				MID->SetVectorParameterValue(TEXT("Color"), bDistricts ? (Districts.IsValidIndex(i) ? Districts[i].Color : i == OverlayISMs.Num() - 1 ? RiversideColor : FLinearColor::Black)
 					: i >= 5 ? FLinearColor::Black : bPollution ? PollutionSteps[i] : NoiseSteps[i]);
 			}
 		}
@@ -4932,6 +5155,16 @@ void AWindwardSimulation::RefreshOverlay()
 		{
 			OverlayISMs[i]->AddInstances(Tiles[i], false, true);
 		}
+		// Riverside: a strip along each side, a little above the tiles.
+		const FVector Low = GridManager->GridToWorld(RiversideMinCell) + FVector(-0.5f * Tile, -0.5f * Tile, 8.0f);
+		const FVector High = GridManager->GridToWorld(RiversideMaxCell) + FVector(0.5f * Tile, 0.5f * Tile, 8.0f);
+		const FVector Middle = (Low + High) * 0.5f;
+		const float Strip = 0.2f * Tile;
+		const FVector AlongX((High.X - Low.X + Strip) / 100.0f, Strip / 100.0f, 1.0f);
+		const FVector AlongY(Strip / 100.0f, (High.Y - Low.Y + Strip) / 100.0f, 1.0f);
+		OverlayISMs.Last()->AddInstances({
+			FTransform(FRotator::ZeroRotator, FVector(Middle.X, Low.Y, Low.Z), AlongX), FTransform(FRotator::ZeroRotator, FVector(Middle.X, High.Y, Low.Z), AlongX),
+			FTransform(FRotator::ZeroRotator, FVector(Low.X, Middle.Y, Low.Z), AlongY), FTransform(FRotator::ZeroRotator, FVector(High.X, Middle.Y, Low.Z), AlongY) }, false, true);
 		return;
 	}
 	auto AddCell = [&](const FIntPoint& C, float Value, float Full)
@@ -5037,6 +5270,10 @@ void AWindwardSimulation::GetRoadCells(TArray<FIntPoint>& OutCells) const
 
 void AWindwardSimulation::UpdateConstruction()
 {
+	if (AreDefencesBought() && TotalHours == DefencesReadyAtHour)
+	{
+		Say(TEXT("Engineer"), *FString::Printf(TEXT("The flood defences in %s are finished."), *RiversideName.ToString()), NAME_None);
+	}
 	for (FWindwardBuilding& B : Buildings)
 	{
 		if (B.IsBuilt())

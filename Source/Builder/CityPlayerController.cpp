@@ -1217,7 +1217,9 @@ namespace
 		/** Open the retraining centre. */
 		OpenRetraining,
 		/** Run an information campaign in every district with homes. */
-		RunCampaigns
+		RunCampaigns,
+		/** Buy the flood defences, unless a card already did or the story events are off. */
+		BuildDefences
 	};
 
 	/** One scripted action, done at the start of Month (1 = the first month). With bRetry it is tried again every month until it works. */
@@ -1272,10 +1274,14 @@ namespace
 				Coal(8, EWindwardCoalStage::Announced),
 				{ .Month = 9, .Action = EEconAction::OpenRetraining, .bRetry = true },
 				Coal(14, EWindwardCoalStage::BackupOnly),
-				Coal(20, EWindwardCoalStage::Closed),
-				Coal(21, EWindwardCoalStage::Repurposed),
+				// After the calm spell of months 20 and 21.
+				Coal(22, EWindwardCoalStage::Closed),
+				Coal(23, EWindwardCoalStage::Repurposed),
+				{ .Month = 24, .Action = EEconAction::BuildDefences, .bRetry = true },
 			};
 		};
+		const TMap<FName, int32> Defences = { { FName(TEXT("FloodForecast")), 0 } };
+		const TMap<FName, int32> NoDefences = { { FName(TEXT("FloodForecast")), 1 } };
 		static const TArray<FEconPlan> Plans = {
 			{ TEXT("Nothing"), {} },
 			{ TEXT("WindTest"), {
@@ -1287,7 +1293,8 @@ namespace
 			{ TEXT("FullCost"), {
 				{ 1, EEconAction::SetTariff, nullptr, EWindwardTariff::FullCost },
 			} },
-			{ TEXT("OneTurbine"), { Borrow, Turbine } },
+			{ TEXT("OneTurbine"), { Borrow, Turbine }, 0, {}, NoDefences },
+			{ TEXT("OneTurbineDefended"), { Borrow, Turbine }, 0, {}, Defences },
 			{ TEXT("GrantMissed"), { Campaigns, Grant } },
 			{ TEXT("GrantKept"), { Borrow, Turbine, Campaigns, Grant } },
 			{ TEXT("DevTurbine"), { DevTurbine } },
@@ -1368,6 +1375,16 @@ namespace
 			FText Why;
 			bStage ? Sim.CanSetCoalStage(PlantId, Step.CoalStage, Why) : Sim.CanOpenRetraining(Why);
 			LogFailure(FString::Printf(TEXT("no %s: %s"), bStage ? TEXT("coal stage") : TEXT("retraining"), *Why.ToString()));
+			return false;
+		}
+		if (Step.Action == EEconAction::BuildDefences)
+		{
+			FText Why;
+			if (!Sim.bStoryEvents || Sim.AreDefencesBought() || (Sim.CanBuildDefences(Why) && Sim.BuildDefences()))
+			{
+				return true;
+			}
+			LogFailure(FString::Printf(TEXT("no defences: %s"), *Why.ToString()));
 			return false;
 		}
 		if (Step.Action == EEconAction::RunCampaigns)
@@ -1541,6 +1558,12 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed, co
 	UE_LOG(LogTemp, Display, TEXT("WindwardEconTest: %s seed %d%s | %d months | %s, approval %.1f | money %d | CO2 %.0f t | %d failed actions | %s"),
 		Found->Name, Simulation->RandomSeed, bNoEvents ? TEXT(" NoEvents") : TEXT(""), Rows, Simulation->GetGameResult().bWon ? TEXT("won") : TEXT("not won"), Last.Approval,
 		Last.Money, Last.CO2TotalTonnes, FailedSteps, *File);
+}
+
+void ACityPlayerController::WindwardEvent(FName Id, int32 Month)
+{
+	const bool bFound = Simulation && Simulation->SetEventMonth(Id, Month);
+	UE_LOG(LogTemp, Display, TEXT("WindwardEvent: %s"), !bFound ? TEXT("no such event") : *FString::Printf(TEXT("%s %s"), *Id.ToString(), Month > 0 ? *FString::Printf(TEXT("in month %d"), Month) : TEXT("off")));
 }
 
 void ACityPlayerController::WindwardTerrainSample(int32 OriginX, int32 OriginY)

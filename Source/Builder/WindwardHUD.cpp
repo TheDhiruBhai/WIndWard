@@ -1087,6 +1087,7 @@ void AWindwardHUD::DrawOverlayPanel(float S)
 		{
 			Legend.Emplace(D.Name.ToString(), D.Color);
 		}
+		Legend.Emplace(FString::Printf(TEXT("%s (can flood)"), *Simulation->RiversideName.ToString()), Simulation->RiversideColor);
 		break;
 	default:
 		break;
@@ -1158,6 +1159,13 @@ void AWindwardHUD::DrawDistrictNames(float S)
 		GetTextSize(Name, TW, TH, Small, 1.5f * S);
 		DrawRect(PanelColor, P.X - TW * 0.5f - 10.0f * S, P.Y - 5.0f * S, TW + 20.0f * S, TH + 10.0f * S);
 		DrawLabel(Name, P.X, P.Y, ColText, Small, 1.5f * S, true);
+	}
+	// Riverside lies across the districts, so its name goes on the outline, clear of theirs.
+	const FVector Corner = GridManager->GridToWorld(FIntPoint(Simulation->RiversideMaxCell.X, Simulation->RiversideMinCell.Y));
+	if (FVector2D P; PlayerOwner->ProjectWorldLocationToScreen(Corner, P))
+	{
+		DrawRect(PanelColor, P.X - 50.0f * S, P.Y - 4.0f * S, 100.0f * S, 24.0f * S);
+		DrawLabel(Simulation->RiversideName.ToString(), P.X, P.Y, Simulation->RiversideColor, Small, 1.2f * S, true);
 	}
 }
 
@@ -1269,15 +1277,17 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	/** Each tab has a left and a right column. To add a tab, add it to Tabs below; the tab buttons share the width. */
 	struct FTab { FString Name; TArray<FSection> Columns[2]; };
 	TArray<FTab> Tabs;
-	Tabs.SetNum(4);
+	Tabs.SetNum(5);
 	FTab& MoneyTab = Tabs[0];
 	FTab& FundingTab = Tabs[1];
 	FTab& DistrictTab = Tabs[2];
 	FTab& PoliticsTab = Tabs[GPoliticsTab];
+	FTab& EventsTab = Tabs[4];
 	MoneyTab.Name = TEXT("Money");
 	FundingTab.Name = TEXT("Funding");
 	DistrictTab.Name = TEXT("Districts");
 	PoliticsTab.Name = TEXT("Politics");
+	EventsTab.Name = TEXT("Events");
 
 	auto Coins = [](int32 Amount) { return (Amount > 0 ? TEXT("+") : TEXT("")) + Thousands(Amount); };
 	auto LedgerRow = [&Coins](const FString& Label, int32 Amount) { return FRow{ Label, Coins(Amount), Amount >= 0 ? ColGood : ColBad }; };
@@ -1508,6 +1518,49 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 		PoliticsTab.Columns[0].Add(Against);
 	}
 
+	FSection Now{ TEXT("HAPPENING NOW"), TEXT("Nothing special") };
+	for (const FWindwardActiveEvent& A : Sim->GetActiveEvents())
+	{
+		Now.Rows.Add({ A.Title.ToString(), FString::Printf(TEXT("Until the end of %s"), *MonthLabel(A.LastMonth)), ColWarn });
+	}
+	FSection Coming{ TEXT("COMING EVENTS"), TEXT("Nothing is forecast") };
+	TArray<const FWindwardStoryEvent*> Forecast;
+	for (const FWindwardStoryEvent& E : Sim->StoryEvents)
+	{
+		if (Sim->IsEventForecast(E))
+		{
+			Forecast.Add(&E);
+		}
+	}
+	Forecast.StableSort([](const FWindwardStoryEvent& A, const FWindwardStoryEvent& B) { return A.Month < B.Month; });
+	for (const FWindwardStoryEvent* E : Forecast)
+	{
+		Coming.Rows.Add({ E->Title.ToString(), E->Months > 1 ? FString::Printf(TEXT("%s to %s"), *MonthLabel(E->Month), *MonthLabel(E->Month + E->Months - 1)) : MonthLabel(E->Month), ColWarn });
+	}
+	EventsTab.Columns[0] = { Now, Coming };
+
+	FSection Defences{ FString::Printf(TEXT("FLOOD DEFENCES, %s"), *Sim->RiversideName.ToString().ToUpper()) };
+	const int32 DefenceMonthsLeft = Sim->GetDefenceMonthsLeft();
+	Defences.Rows.Add({ TEXT("Status"), Sim->AreDefencesFinished() ? FString(TEXT("Finished")) : Sim->AreDefencesBought()
+		? FString::Printf(TEXT("Ready in %d month%s"), DefenceMonthsLeft, DefenceMonthsLeft == 1 ? TEXT("") : TEXT("s")) : FString(TEXT("Not built")),
+		Sim->AreDefencesFinished() ? ColGood : Sim->AreDefencesBought() || !Sim->HasFlooded() ? ColWarn : ColBad });
+	Defences.Rows.Add({ TEXT("Building takes"), FString::Printf(TEXT("%d months"), Sim->DefenceMonths), ColText });
+	if (const FWindwardStoryEvent* Flood = Sim->GetComingFlood(); Flood && Sim->IsEventForecast(*Flood))
+	{
+		Defences.Rows.Add({ TEXT("Must be finished before"), MonthLabel(Flood->Month), ColText });
+		Defences.Rows.Add({ TEXT("Repairs without them"), LedgerRow(FString(), -Flood->Cost).Value, ColBad });
+	}
+	if (Sim->HasFlooded())
+	{
+		Defences.Rows.Add({ TEXT("Riverside has flooded"), FString(), ColBad });
+	}
+	{
+		FText Why;
+		Sim->CanBuildDefences(Why);
+		Defences.Actions.Add({ FString::Printf(TEXT("Build defences  %d"), Sim->DefenceCost), [Sim]() { Sim->BuildDefences(); }, false, Why.ToString() });
+	}
+	EventsTab.Columns[1].Add(Defences);
+
 	TownHallTab = FMath::Clamp(TownHallTab, 0, Tabs.Num() - 1);
 	const TArray<FSection>(&Columns)[2] = Tabs[TownHallTab].Columns;
 
@@ -1665,7 +1718,7 @@ void AWindwardHUD::DrawEventCard(float S)
 	{
 		FText Why;
 		const bool bCan = Sim->CanPickEventButton(i, Why);
-		const FString Label = FText::Format(E->Buttons[i].Label, E->Buttons[i].Cost).ToString();
+		const FString Label = FText::Format(E->Buttons[i].Label, Sim->GetEventButtonCost(E->Buttons[i])).ToString();
 		DrawRect(bCan ? FLinearColor(1.0f, 1.0f, 1.0f, 0.12f) : FLinearColor(1.0f, 1.0f, 1.0f, 0.04f), X + Pad, BY, W - 2.0f * Pad, BtnH);
 		DrawLabel(bCan ? Label : FString::Printf(TEXT("%s   %s"), *Label, *Why.ToString()), X + Pad + 12.0f * S, BY + 9.0f * S, bCan ? ColText : ColMuted, Small, 1.05f * S);
 		if (bCan)

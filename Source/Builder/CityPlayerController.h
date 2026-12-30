@@ -149,6 +149,10 @@ public:
 	UFUNCTION(Exec)
 	void WindwardEconTest(const FString& Plan, int32 Seed = 0, const FString& Option = TEXT(""));
 
+	/** Console test: WindwardEvent <Id> <Month> turns a story event on in that month, or off with 0. Until the level is loaded again. */
+	UFUNCTION(Exec)
+	void WindwardEvent(FName Id, int32 Month);
+
 	/** Console test: prints a patch of noise-generated terrain to the log (~ water, ^ hills, . land). */
 	UFUNCTION(Exec)
 	void WindwardTerrainSample(int32 OriginX = -40, int32 OriginY = -20);

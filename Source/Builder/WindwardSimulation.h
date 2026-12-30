@@ -518,7 +518,9 @@ enum class EWindwardPromiseRule : uint8
 	/** The player closes the coal plant. A forced closure breaks it, also the one in a climate emergency. */
 	CloseCoal,
 	/** Broken by any wind, solar or battery building placed in District. */
-	ProtectDistrict
+	ProtectDistrict,
+	/** The flood defences are finished before the flood. */
+	FloodProof
 };
 
 UENUM(BlueprintType)
@@ -615,7 +617,13 @@ enum class EWindwardEventType : uint8
 	/** Coal plants make at most Amount kW, and buildings in District go dark first. */
 	BoilerFailure,
 	/** The wind is Calm. */
-	CalmSpell
+	CalmSpell,
+	/** Riverside has no power, repairs cost Cost and every flooded district gets Support. Nothing happens if the defences are finished. */
+	Flood,
+	/** Evening demand is Amount higher (0.2 = 20%). Homes near a park get only part of that. */
+	Heatwave,
+	/** Coal fuel costs Amount more (0.25 = 25%). */
+	FuelShock
 };
 
 /** One choice on an event's card. */
@@ -630,6 +638,8 @@ struct FWindwardEventButton
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward", meta = (ClampMin = "0")) int32 Cost = 0;
 	/** How many months the event lasts after this choice, counting the first one. 0 = the event's own Months. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward", meta = (ClampMin = "0")) int32 Months = 0;
+	/** Builds the flood defences. The cost is then DefenceCost, not Cost. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") bool bBuildsDefences = false;
 };
 
 /** One row of the event table. */
@@ -642,6 +652,10 @@ struct FWindwardStoryEvent
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") FName Id;
 	/** Starts with this month (1 = the first month of the game, 2 = the earliest that works). 0 = never. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward", meta = (ClampMin = "0")) int32 Month = 0;
+	/** Off = it never starts. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") bool bEnabled = true;
+	/** The Events tab lists it as coming from this month on. 0 = never, so it is a surprise. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward", meta = (ClampMin = "0")) int32 ShownFromMonth = 0;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") EWindwardEventType Type = EWindwardEventType::Message;
 	/** How many months it lasts, counting the first one. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward", meta = (ClampMin = "1")) int32 Months = 1;
@@ -649,6 +663,10 @@ struct FWindwardStoryEvent
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") float Amount = 0.0f;
 	/** Index in Districts, see Type. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") int32 District = -1;
+	/** Coins, see Type. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") int32 Cost = 0;
+	/** AddSupport() amount, see Type. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") int32 Support = 0;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") FText Title;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") FText Text;
 	/** With buttons (up to 3) a card holds the clock until the player picks one. Without, it is a message. */
@@ -747,6 +765,22 @@ public:
 	/** Parts of town with their own Support and Awareness. A cell belongs to the first one in the list that contains it. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Districts")
 	TArray<FWindwardDistrictArea> Districts;
+
+	/** The part of town by the river that can flood. It lies across several districts. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Riverside")
+	FText RiversideName;
+
+	/** Lowest cell of Riverside. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Riverside")
+	FIntPoint RiversideMinCell = FIntPoint(8, 17);
+
+	/** Highest cell of Riverside (included). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Riverside")
+	FIntPoint RiversideMaxCell = FIntPoint(24, 22);
+
+	/** Outline in the District view. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Riverside")
+	FLinearColor RiversideColor = FLinearColor(0.05f, 0.75f, 0.95f);
 
 	/** Promises the player can make at the start of a game. Add a row to add a promise. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Politics")
@@ -1189,6 +1223,22 @@ public:
 	/** ...or more than this share of workers has no job. (The third cause is a blackout month in the last 12.) */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics", meta = (ClampMin = "0", ClampMax = "100"))
 	float OppositionUnemploymentAbovePercent = 15.0f;
+
+	/** Coins to build the flood defences. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Events", meta = (ClampMin = "0"))
+	int32 DefenceCost = 1000;
+
+	/** Months the defences take. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Events", meta = (ClampMin = "0"))
+	int32 DefenceMonths = 2;
+
+	/** In a heatwave, homes within this many cells of a park... */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Events", meta = (ClampMin = "0"))
+	int32 HeatParkRadius = 3;
+
+	/** ...get this share of the extra evening demand. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Events", meta = (ClampMin = "0", ClampMax = "1"))
+	float HeatParkShare = 0.5f;
 
 	/** Jobs on each building site. Community shares count from the start of building, not while money is raised. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Jobs", meta = (ClampMin = "0"))
@@ -1692,6 +1742,41 @@ public:
 	/** Most this coal plant can make now (kW). Less during a boiler failure. */
 	float GetCoalMaxKW(const FWindwardBuilding& Plant) const;
 
+	/** Coins this button takes. */
+	int32 GetEventButtonCost(const FWindwardEventButton& Button) const { return Button.bBuildsDefences ? DefenceCost : Button.Cost; }
+
+	/** True if the Events tab may list this event as coming. */
+	bool IsEventForecast(const FWindwardStoryEvent& Event) const;
+
+	/** Turns the event on in this month, or off with 0, for this and later games. False if there is no such event. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Story Events")
+	bool SetEventMonth(FName Id, int32 Month);
+
+	/** The next flood that has not come yet, or null. */
+	const FWindwardStoryEvent* GetComingFlood() const;
+
+	/** False if the flood defences can't be built now; OutReason says why. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Story Events")
+	bool CanBuildDefences(FText& OutReason) const;
+
+	UFUNCTION(BlueprintCallable, Category = "Windward|Story Events")
+	bool BuildDefences();
+
+	/** The flood defences are paid for: finished, or still being built. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Story Events")
+	bool AreDefencesBought() const { return DefencesReadyAtHour >= 0; }
+
+	UFUNCTION(BlueprintPure, Category = "Windward|Story Events")
+	bool AreDefencesFinished() const { return AreDefencesBought() && TotalHours >= DefencesReadyAtHour; }
+
+	/** Months until the defences are finished, rounded up. 0 = finished or not bought. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Story Events")
+	int32 GetDefenceMonthsLeft() const;
+
+	/** True if a flood has damaged Riverside in this game. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Story Events")
+	bool HasFlooded() const { return bFlooded; }
+
 	static constexpr int32 MaxEventButtons = 3;
 
 	/** Everything that can feed the opposition, and whether it does now. */
@@ -1926,6 +2011,9 @@ private:
 	void AnswerEvents();
 	/** The running event of this type, or null. */
 	const FWindwardActiveEvent* FindActiveEvent(EWindwardEventType Type) const;
+	bool IsInRiverside(const FIntPoint& C) const { return C.X >= RiversideMinCell.X && C.Y >= RiversideMinCell.Y && C.X <= RiversideMaxCell.X && C.Y <= RiversideMaxCell.Y; }
+	/** Any part of it stands in Riverside during a flood. It makes, stores and gets no power. */
+	bool IsUnderWater(const FWindwardBuilding& B) const;
 	/** Warns near the end of the carbon budget and closes coal for good when it runs out. */
 	void CheckCarbonBudget();
 	/** Counts months past the debt limit and shows the warnings. Called once a month. */
@@ -1971,6 +2059,8 @@ private:
 	float PowerUse(const FWindwardBuilding& B) const;
 	/** Lights of a lived-in home while it is evening (kW). */
 	float HomeLightingUse(const FWindwardBuilding& B) const;
+	/** Everything this building uses now (kW), with evening lights and the extra demand of a heatwave. */
+	float UseAt(const FWindwardBuilding& B, bool bEvening) const;
 	bool IsEvening(int32 Hour) const { return Hour >= EveningStartHour && Hour < EveningEndHour; }
 	/** Moves each district's Support towards its target. Called once a month, after CloseEnergyBills. */
 	void StepDistricts();
@@ -2185,6 +2275,12 @@ private:
 	TArray<FWindwardActiveEvent> ActiveEvents;
 	/** See SetEventChoices. */
 	TMap<FName, int32> EventChoices;
+	/** Hour the flood defences are finished. -1 = not bought. */
+	UPROPERTY()
+	int64 DefencesReadyAtHour = -1;
+	/** See HasFlooded. */
+	UPROPERTY()
+	bool bFlooded = false;
 	/** True while a test command runs the clock. */
 	bool bAnswerEvents = false;
 
