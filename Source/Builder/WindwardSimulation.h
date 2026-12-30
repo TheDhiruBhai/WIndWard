@@ -381,6 +381,9 @@ struct FWindwardMonthReport
 	/** Averages over the districts, weighted by people. */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") float Support = 0.0f;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") float Awareness = 0.0f;
+	/** Approval if the election were held at this month end, and the opposition's strength. After families moved, as in the election. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") float Approval = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") float Opposition = 0.0f;
 };
 
 /** One kind of income or cost in a month. */
@@ -496,6 +499,51 @@ struct FWindwardDistrict
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Districts") int32 LastCampaignMonth = 0;
 	/** What the last public meeting complained about most. Empty before the first one. */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Districts") FText MainConcern;
+	/** The real main concern at the last month end. Named after a lost election. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Districts") FText MonthConcern;
+};
+
+/** How one district votes. */
+USTRUCT(BlueprintType)
+struct FWindwardDistrictVote
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") FText Name;
+	/** Support plus promises minus opposition (0-100). */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") float Vote = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") int32 People = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") FText Concern;
+};
+
+/** How the game ended, for the end screen. */
+USTRUCT(BlueprintType)
+struct FWindwardGameResult
+{
+	GENERATED_BODY()
+
+	/** False while the game runs, and if the town went bankrupt before the election. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") bool bElectionHeld = false;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") bool bReelected = false;
+	/** Re-elected without a climate emergency. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") bool bWon = false;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") FText Reason;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") float Approval = 0.0f;
+	/** Same order as the districts. Empty if there was no election. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") TArray<FWindwardDistrictVote> Votes;
+	/** Clean share (0-100) of the power used in the last 12 months. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") float FinalYearCleanPercent = 0.0f;
+};
+
+/** One thing that can make the opposition stronger. */
+USTRUCT(BlueprintType)
+struct FWindwardOppositionCause
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") FText Name;
+	/** True if it makes the opposition grow now. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") bool bActive = false;
 };
 
 /** A straight road the level designer places in the starting town. */
@@ -957,6 +1005,45 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Districts", meta = (ClampMin = "1"))
 	int32 DistrictActionMonths = 6;
 
+	// Election and opposition
+	/** Average vote needed to be re-elected. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics", meta = (ClampMin = "0", ClampMax = "100"))
+	float ReelectedAtApproval = 50.0f;
+
+	/** Clean power goal for the final year, shown on the end screen. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics", meta = (ClampMin = "0", ClampMax = "100"))
+	float FinalYearCleanTarget = 90.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics")
+	FText OppositionName;
+
+	/** First month the opposition campaigns (1 = the first month of the game). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics", meta = (ClampMin = "1"))
+	int32 OppositionFromMonth = 25;
+
+	/** Strength the opposition gains each month for each cause. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics", meta = (ClampMin = "0"))
+	float OppositionGrowth = 0.25f;
+
+	/** Strength it loses in a month without any cause. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics", meta = (ClampMin = "0"))
+	float OppositionDecline = 0.25f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics", meta = (ClampMin = "0"))
+	float OppositionMax = 8.0f;
+
+	/** Warn once when the opposition is stronger than this. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics", meta = (ClampMin = "0"))
+	float OppositionWarnAbove = 4.0f;
+
+	/** Cause: more than this share of homes is energy poor... */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics", meta = (ClampMin = "0", ClampMax = "100"))
+	float OppositionEnergyPoorAbovePercent = 20.0f;
+
+	/** ...or more than this share of workers has no job. (The third cause is a blackout month in the last 12.) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics", meta = (ClampMin = "0", ClampMax = "100"))
+	float OppositionUnemploymentAbovePercent = 15.0f;
+
 	/** Jobs on each building site. Community shares count from the start of building, not while money is raised. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Jobs", meta = (ClampMin = "0"))
 	int32 ConstructionJobsPerProject = 10;
@@ -1386,6 +1473,26 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Windward|Districts")
 	void AddTownSupport(int32 Amount, const FText& Reason);
 
+	// ================= Election and opposition =================
+	/** How each district would vote now, in the order of Districts. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Politics")
+	TArray<FWindwardDistrictVote> GetVotes() const;
+
+	/** Average vote weighted by people (0-100) if the election were today. 0 if nobody lives here. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Politics")
+	float GetApproval() const;
+
+	UFUNCTION(BlueprintPure, Category = "Windward|Politics")
+	float GetOppositionStrength() const { return Opposition; }
+
+	/** Everything that can feed the opposition, and whether it does now. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Politics")
+	TArray<FWindwardOppositionCause> GetOppositionCauses() const;
+
+	/** Only filled in once the game is over. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Politics")
+	FWindwardGameResult GetGameResult() const { return Result; }
+
 	// ================= Building =================
 	/** Coins the town pays to build this for this owner. */
 	UFUNCTION(BlueprintPure, Category = "Windward|Build")
@@ -1590,6 +1697,10 @@ private:
 	bool GrowOne(EWindwardZone Zone);
 	void RefreshMetrics();
 	void CheckGameEnd();
+	/** Starts the opposition's campaign and makes it stronger or weaker. Called once a month, after the bills. */
+	void StepOpposition();
+	/** Fills in Result. The reason names the districts that were lost. */
+	void HoldElection();
 	/** Warns near the end of the carbon budget and closes coal for good when it runs out. */
 	void CheckCarbonBudget();
 	/** Counts months past the debt limit and shows the warnings. Called once a month. */
@@ -1821,6 +1932,11 @@ private:
 	/** Same order as Districts. */
 	UPROPERTY()
 	TArray<FWindwardDistrict> DistrictStates;
+
+	UPROPERTY()
+	float Opposition = 0.0f;
+	UPROPERTY()
+	FWindwardGameResult Result;
 
 	UPROPERTY()
 	bool bRetrainingOpen = false;

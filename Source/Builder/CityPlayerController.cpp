@@ -1393,7 +1393,7 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed)
 	Simulation->StartingMoney = NormalStartingMoney;
 
 	const FIntPoint GridSize(GridManager->GridSizeX, GridManager->GridSizeY);
-	FString Csv = TEXT("Month,Wind,Money,Net,CleanPercent,CO2Total,DemandMWh,CoalMWh,CleanMWh,Happiness,Workers,Employed,People,BlackoutHours,SoldMWh,LoanOwed,EnergyPoorPercent,AverageBillPercent,JobsFossil,JobsIndustry,JobsConstruction,JobsCleanOps,JobsServices,Retrained,Support,Awareness\n");
+	FString Csv = TEXT("Month,Wind,Money,Net,CleanPercent,CO2Total,DemandMWh,CoalMWh,CleanMWh,Happiness,Workers,Employed,People,BlackoutHours,SoldMWh,LoanOwed,EnergyPoorPercent,AverageBillPercent,JobsFossil,JobsIndustry,JobsConstruction,JobsCleanOps,JobsServices,Retrained,Support,Awareness,Approval,Opposition\n");
 	FString LedgerCsv = TEXT("Month,Key,Amount,OneOff\n");
 	int32 Rows = 0;
 	TArray<FEconStep> StepsLeft = Found->Steps;
@@ -1423,9 +1423,9 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed)
 			break;
 		}
 		const FWindwardMonthReport R = Simulation->GetLastMonthReport();
-		Csv += FString::Printf(TEXT("%d,%s,%d,%d,%.1f,%.2f,%.2f,%.2f,%.2f,%.1f,%d,%d,%d,%d,%.2f,%.2f,%.1f,%.2f,%d,%d,%d,%d,%d,%d,%.2f,%.2f\n"), R.Month, EconWindName(R.Wind), R.Money, R.Net,
+		Csv += FString::Printf(TEXT("%d,%s,%d,%d,%.1f,%.2f,%.2f,%.2f,%.2f,%.1f,%d,%d,%d,%d,%.2f,%.2f,%.1f,%.2f,%d,%d,%d,%d,%d,%d,%.2f,%.2f,%.2f,%.2f\n"), R.Month, EconWindName(R.Wind), R.Money, R.Net,
 			R.CleanPercent, R.CO2TotalTonnes, R.DemandMWh, R.CoalMWh, R.CleanMWh, R.Happiness, R.Workers, R.Employed, R.People, R.BlackoutHours, R.SoldMWh, R.LoanOwed, R.EnergyPoorPercent, R.AverageBillPercent,
-			R.Jobs.Fossil, R.Jobs.Industry, R.Jobs.Construction, R.Jobs.CleanOperations, R.Jobs.Services, R.Retrained, R.Support, R.Awareness);
+			R.Jobs.Fossil, R.Jobs.Industry, R.Jobs.Construction, R.Jobs.CleanOperations, R.Jobs.Services, R.Retrained, R.Support, R.Awareness, R.Approval, R.Opposition);
 		const FWindwardLedger Ledger = Simulation->GetLastLedger();
 		for (const FWindwardLedgerLine& L : Ledger.Lines)
 		{
@@ -1451,8 +1451,9 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed)
 		}
 	}
 	const FWindwardMonthReport Last = Simulation->GetLastMonthReport();
-	UE_LOG(LogTemp, Display, TEXT("WindwardEconTest: %s seed %d | %d months | money %d | CO2 %.0f t | %d failed actions | %s"),
-		Found->Name, Simulation->RandomSeed, Rows, Last.Money, Last.CO2TotalTonnes, FailedSteps, *File);
+	UE_LOG(LogTemp, Display, TEXT("WindwardEconTest: %s seed %d | %d months | %s, approval %.1f | money %d | CO2 %.0f t | %d failed actions | %s"),
+		Found->Name, Simulation->RandomSeed, Rows, Simulation->GetGameResult().bWon ? TEXT("won") : TEXT("not won"), Last.Approval,
+		Last.Money, Last.CO2TotalTonnes, FailedSteps, *File);
 }
 
 void ACityPlayerController::WindwardTerrainSample(int32 OriginX, int32 OriginY)

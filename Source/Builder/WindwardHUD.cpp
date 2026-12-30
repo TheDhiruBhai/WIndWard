@@ -92,12 +92,15 @@ void AWindwardHUD::HandleSimMessage(const FText& Speaker, const FText& Message)
 
 void AWindwardHUD::HandleGameEnded(bool bWon, const FText& Reason)
 {
-	EndBanner = FString::Printf(TEXT("%s\n%s"), bWon ? TEXT("The island made it!") : TEXT("Game over"), *Reason.ToString());
+	// The end screen reads the rest from the simulation. An open panel would hide it.
+	bShowEndScreen = true;
+	bShowTownHallPanel = false;
+	bShowGoalsPanel = false;
 }
 
 void AWindwardHUD::HandleGameReset()
 {
-	EndBanner.Empty();
+	bShowEndScreen = false;
 	Toasts.Reset();
 	LastMonthPopulation = -1;
 	LastMonthHappiness = -1.0f;
@@ -312,16 +315,9 @@ void AWindwardHUD::DrawHUD()
 	}
 	DrawMetricTooltip(S);
 
-	if (!EndBanner.IsEmpty())
+	if (bShowEndScreen && !bShowGoalsPanel && !bShowTownHallPanel)
 	{
-		const float W = 520.0f * S, H = 110.0f * S;
-		const float X = (Canvas->SizeX - W) * 0.5f, Y = Canvas->SizeY * 0.35f;
-		DrawPanel(X, Y, W, H, PanelColor);
-		DrawRect(AccentColor, X, Y, W, 3.0f * S);
-		FString First, Rest;
-		EndBanner.Split(TEXT("\n"), &First, &Rest);
-		DrawLabel(First, X + W * 0.5f, Y + 20.0f * S, ColText, GEngine->GetSmallFont(), 2.2f * S, true);
-		DrawLabel(Rest, X + W * 0.5f, Y + 70.0f * S, ColMuted, GEngine->GetSmallFont(), S, true);
+		DrawEndScreen(S);
 	}
 }
 
@@ -1232,13 +1228,15 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	/** Each tab has a left and a right column. To add a tab, add it to Tabs below; the tab buttons share the width. */
 	struct FTab { FString Name; TArray<FSection> Columns[2]; };
 	TArray<FTab> Tabs;
-	Tabs.SetNum(3);
+	Tabs.SetNum(4);
 	FTab& MoneyTab = Tabs[0];
 	FTab& FundingTab = Tabs[1];
 	FTab& DistrictTab = Tabs[2];
+	FTab& PoliticsTab = Tabs[3];
 	MoneyTab.Name = TEXT("Money");
 	FundingTab.Name = TEXT("Funding");
 	DistrictTab.Name = TEXT("Districts");
+	PoliticsTab.Name = TEXT("Politics");
 
 	auto Coins = [](int32 Amount) { return (Amount > 0 ? TEXT("+") : TEXT("")) + Thousands(Amount); };
 	auto LedgerRow = [&Coins](const FString& Label, int32 Amount) { return FRow{ Label, Coins(Amount), Amount >= 0 ? ColGood : ColBad }; };
@@ -1383,6 +1381,42 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 		DistrictTab.Columns[i % 2].Add(Sec);
 	}
 
+	FSection Vote{ TEXT("IF THE ELECTION WERE TODAY") };
+	const float Approval = Sim->GetApproval();
+	Vote.Rows.Add({ TEXT("Approval"), FString::Printf(TEXT("%.1f of %.0f needed"), Approval, Sim->ReelectedAtApproval), Grade(Approval, Sim->ReelectedAtApproval) });
+	for (const FWindwardDistrictVote& V : Sim->GetVotes())
+	{
+		Vote.Rows.Add({ FString::Printf(TEXT("   %s, %d people"), *V.Name.ToString(), V.People), FString::Printf(TEXT("%.1f"), V.Vote),
+			V.People > 0 ? Grade(V.Vote, Sim->ReelectedAtApproval) : ColMuted, ColMuted });
+	}
+	Vote.Rows.Add({ TEXT("Election"), FString::Printf(TEXT("End of %s"), *MonthLabel((Sim->EndYear - Sim->StartYear + 1) * 12)), ColText });
+	if (Sim->IsClimateEmergency())
+	{
+		Vote.Rows.Add({ TEXT("Climate emergency"), TEXT("Winning is no longer possible"), ColBad });
+	}
+	PoliticsTab.Columns[0].Add(Vote);
+
+	FSection Against{ FString::Printf(TEXT("OPPOSITION: %s"), *Sim->OppositionName.ToString().ToUpper()) };
+	const float Opposition = Sim->GetOppositionStrength();
+	Against.Rows.Add({ TEXT("Strength, taken off every vote"), FString::Printf(TEXT("%.2f of %.0f"), Opposition, Sim->OppositionMax), Opposition > 0.0f ? ColBad : ColText });
+	const bool bCampaigning = Current.Month >= Sim->OppositionFromMonth;
+	if (!bCampaigning)
+	{
+		Against.Rows.Add({ TEXT("Campaign starts"), MonthLabel(Sim->OppositionFromMonth), ColText });
+	}
+	bool bFed = false;
+	for (const FWindwardOppositionCause& C : Sim->GetOppositionCauses())
+	{
+		bFed |= C.bActive;
+		Against.Rows.Add({ FString::Printf(TEXT("   %s"), *C.Name.ToString()), !C.bActive ? FString(TEXT("No")) : bCampaigning ? FString::Printf(TEXT("%+.2f a month"), Sim->OppositionGrowth) : FString(TEXT("Yes")),
+			C.bActive ? ColBad : ColGood, ColMuted });
+	}
+	if (!bFed && Opposition > 0.0f)
+	{
+		Against.Rows.Add({ TEXT("   Nothing feeds it"), FString::Printf(TEXT("%+.2f a month"), -Sim->OppositionDecline), ColGood, ColMuted });
+	}
+	PoliticsTab.Columns[1].Add(Against);
+
 	TownHallTab = FMath::Clamp(TownHallTab, 0, Tabs.Num() - 1);
 	const TArray<FSection>(&Columns)[2] = Tabs[TownHallTab].Columns;
 
@@ -1503,6 +1537,41 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 		}
 		X = Right + ColGap;
 	}
+}
+
+void AWindwardHUD::DrawEndScreen(float S)
+{
+	const FWindwardGameResult R = Simulation->GetGameResult();
+	UFont* Small = GEngine->GetSmallFont();
+	const float Pad = 24.0f * S, RowH = 22.0f * S;
+	const float W = 600.0f * S, H = 190.0f * S + (R.Votes.Num() + 2) * RowH;
+	const float X = (Canvas->SizeX - W) * 0.5f, Y = FMath::Max(80.0f * S, (Canvas->SizeY - H) * 0.4f);
+	DrawPanel(X, Y, W, H, FLinearColor(PanelColor.R, PanelColor.G, PanelColor.B, 0.95f));
+	DrawRect(R.bWon ? ColGood : R.bReelected ? ColWarn : ColBad, X, Y, W, 3.0f * S);
+	DrawLabel(R.bWon ? TEXT("Re-elected. You win!") : R.bReelected ? TEXT("Re-elected, but not a win") : R.bElectionHeld ? TEXT("Voted out") : TEXT("Bankrupt"),
+		X + W * 0.5f, Y + 20.0f * S, ColText, Small, 2.2f * S, true);
+	DrawWrapped(R.Reason.ToString(), X + Pad, Y + 68.0f * S, W - 2.0f * Pad, ColText, S, 18.0f * S);
+
+	float RowY = Y + 138.0f * S;
+	auto Row = [&](const FString& Label, const FString& Value, const FLinearColor& Color, const FLinearColor& LabelColor)
+	{
+		float TW = 0.0f, TH = 0.0f;
+		GetTextSize(Value, TW, TH, Small, S);
+		DrawLabel(Label, X + Pad, RowY, LabelColor, Small, S);
+		DrawLabel(Value, X + W - Pad - TW, RowY, Color, Small, S);
+		RowY += RowH;
+	};
+	const float Needed = Simulation->ReelectedAtApproval;
+	Row(TEXT("Approval"), R.bElectionHeld ? FString::Printf(TEXT("%.1f of %.0f needed"), R.Approval, Needed) : FString(TEXT("No election held")),
+		R.bElectionHeld ? Grade(R.Approval, Needed) : ColMuted, ColText);
+	for (const FWindwardDistrictVote& V : R.Votes)
+	{
+		Row(FString::Printf(TEXT("   %s, %d people"), *V.Name.ToString(), V.People), FString::Printf(TEXT("%.1f"), V.Vote),
+			V.People > 0 ? Grade(V.Vote, Needed) : ColMuted, ColMuted);
+	}
+	Row(TEXT("Clean power in the final year"), FString::Printf(TEXT("%.0f%% (goal %.0f%%)"), R.FinalYearCleanPercent, Simulation->FinalYearCleanTarget),
+		Grade(R.FinalYearCleanPercent, Simulation->FinalYearCleanTarget), ColText);
+	DrawLabel(TEXT("F9 starts a new game"), X + W * 0.5f, Y + H - 26.0f * S, ColMuted, Small, 0.9f * S, true);
 }
 
 // ============================================================ Milestones, construction, metric help

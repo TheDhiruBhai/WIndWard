@@ -63,6 +63,7 @@ AWindwardSimulation::AWindwardSimulation()
 	AddDistrict(LOCTEXT("HillsideSuburbs", "Hillside Suburbs"), FIntPoint(0, 0), FIntPoint(13, Far), 55.0f, FLinearColor(0.50f, 0.38f, 0.08f));
 	AddDistrict(LOCTEXT("HarbourOldTown", "Harbour Old Town"), FIntPoint(14, 0), FIntPoint(20, Far), 50.0f, FLinearColor(0.08f, 0.28f, 0.50f));
 	AddDistrict(LOCTEXT("IndustrialQuarter", "Industrial Quarter"), FIntPoint(21, 0), FIntPoint(Far, Far), 45.0f, FLinearColor(0.45f, 0.14f, 0.10f));
+	OppositionName = LOCTEXT("OppositionName", "Keep Windward Working");
 
 #if WITH_EDITORONLY_DATA
 	// The simulation runs the whole city, so World Partition must never stream it out.
@@ -231,6 +232,8 @@ void AWindwardSimulation::StartNewGame()
 		D.Support = FMath::Clamp(Area.StartSupport, 0.0f, 100.0f);
 		D.Awareness = FMath::Clamp(StartAwareness, 0.0f, 100.0f);
 	}
+	Opposition = 0.0f;
+	Result = FWindwardGameResult();
 	bRetrainingOpen = false;
 	Retrained = 0;
 	MonthDemandKWh = 0.0f;
@@ -1276,8 +1279,121 @@ void AWindwardSimulation::StepDistricts()
 		D.Support = FMath::Clamp(D.Support + (Target - D.Support) * SupportMovePart, 0.0f, 100.0f);
 		Log += FString::Printf(TEXT(" | %s: %d homes, Support %.2f to target %.1f (%s), Awareness %.0f"),
 			*Districts[i].Name.ToString(), Homes[i], D.Support, Target, *Parts, D.Awareness);
+		// Kept now, because this month's blackouts are forgotten before an election is held.
+		D.MonthConcern = FindMainConcern(i);
 	}
 	UE_LOG(LogTemp, Display, TEXT("Windward districts, month %d%s"), LedgerHistory.Num() > 0 ? LedgerHistory.Last().Month : 0, *Log);
+}
+
+// ============================================================ Election and opposition
+
+TArray<FWindwardOppositionCause> AWindwardSimulation::GetOppositionCauses() const
+{
+	auto Cause = [](const FText& Name, bool bActive)
+	{
+		FWindwardOppositionCause C;
+		C.Name = Name;
+		C.bActive = bActive;
+		return C;
+	};
+	return {
+		Cause(LOCTEXT("OppBlackout", "Blackout in the last 12 months"), BlackoutMonths.Contains(true) || MonthBlackoutHours > 0),
+		Cause(FText::Format(LOCTEXT("OppPoor", "Over {0}% of homes energy poor"), FMath::RoundToInt(OppositionEnergyPoorAbovePercent)),
+			Metrics.EnergyPoorPercent > OppositionEnergyPoorAbovePercent),
+		Cause(FText::Format(LOCTEXT("OppJobs", "Unemployment above {0}%"), FMath::RoundToInt(OppositionUnemploymentAbovePercent)),
+			100.0f - Metrics.JobsPercent > OppositionUnemploymentAbovePercent),
+	};
+}
+
+void AWindwardSimulation::StepOpposition()
+{
+	// The ledger already shows the month that starts now.
+	const int32 EndedMonth = CurrentLedger.Month - 1;
+	if (EndedMonth >= OppositionFromMonth)
+	{
+		int32 Active = 0;
+		FString Causes;
+		for (const FWindwardOppositionCause& C : GetOppositionCauses())
+		{
+			Active += C.bActive ? 1 : 0;
+			Causes += C.bActive ? FString::Printf(TEXT(" | %s"), *C.Name.ToString()) : FString();
+		}
+		Opposition = FMath::Clamp(Opposition + (Active > 0 ? Active * OppositionGrowth : -OppositionDecline), 0.0f, OppositionMax);
+		UE_LOG(LogTemp, Display, TEXT("Windward opposition, month %d | strength %.2f%s"), EndedMonth, Opposition, *Causes);
+		if (Opposition > OppositionWarnAbove)
+		{
+			Say(*OppositionName.ToString(), TEXT("More and more people agree with us. This council has forgotten who keeps the island running."), TEXT("OppositionStrong"));
+		}
+	}
+	if (CurrentLedger.Month >= OppositionFromMonth)
+	{
+		Say(*OppositionName.ToString(), TEXT("Our campaign starts today. We will count every blackout, every unpaid bill and every lost job until the election."), TEXT("OppositionStarts"));
+	}
+}
+
+TArray<FWindwardDistrictVote> AWindwardSimulation::GetVotes() const
+{
+	TArray<FWindwardDistrictVote> Votes;
+	for (int32 i = 0; i < DistrictStates.Num(); ++i)
+	{
+		const FWindwardDistrict& D = DistrictStates[i];
+		FWindwardDistrictVote& V = Votes.AddDefaulted_GetRef();
+		V.Name = Districts[i].Name;
+		V.Vote = FMath::Clamp(D.Support - Opposition, 0.0f, 100.0f);
+		V.People = D.People;
+		V.Concern = D.People > 0 ? D.MonthConcern : LOCTEXT("ConcernEmpty", "Nobody lives here");
+	}
+	return Votes;
+}
+
+float AWindwardSimulation::GetApproval() const
+{
+	float Sum = 0.0f;
+	int32 People = 0;
+	for (const FWindwardDistrictVote& V : GetVotes())
+	{
+		Sum += V.Vote * V.People;
+		People += V.People;
+	}
+	return People > 0 ? Sum / People : 0.0f;
+}
+
+void AWindwardSimulation::HoldElection()
+{
+	Result.bElectionHeld = true;
+	Result.Votes = GetVotes();
+	Result.Approval = GetApproval();
+	Result.bReelected = Result.Approval >= ReelectedAtApproval;
+	Result.bWon = Result.bReelected && !bClimateEmergency;
+	if (Result.bWon)
+	{
+		Result.Reason = LOCTEXT("Win", "The island voted for you, and Windward stayed within its carbon budget.");
+	}
+	else if (Result.bReelected)
+	{
+		Result.Reason = LOCTEXT("EmergencyNoWin", "The island voted for you, but the carbon budget ran out. After a climate emergency this is not a win.");
+	}
+	else
+	{
+		// Districts without voters come last, whatever their Support.
+		TArray<FWindwardDistrictVote> Lowest = Result.Votes;
+		Lowest.StableSort([](const FWindwardDistrictVote& A, const FWindwardDistrictVote& B)
+		{
+			return (A.People > 0) != (B.People > 0) ? A.People > 0 : A.Vote < B.Vote;
+		});
+		FString Lost;
+		for (int32 i = 0; i < FMath::Min(2, Lowest.Num()); ++i)
+		{
+			Lost += FString::Printf(TEXT("%s%s (%s)"), i > 0 ? TEXT(" and ") : TEXT(""), *Lowest[i].Name.ToString(), *Lowest[i].Concern.ToString());
+		}
+		Result.Reason = FText::Format(LOCTEXT("VotedOut", "You were voted out. Lowest votes: {0}."), FText::FromString(Lost));
+	}
+	FString Log;
+	for (const FWindwardDistrictVote& V : Result.Votes)
+	{
+		Log += FString::Printf(TEXT(" | %s %.2f (%d people, %s)"), *V.Name.ToString(), V.Vote, V.People, *V.Concern.ToString());
+	}
+	UE_LOG(LogTemp, Display, TEXT("Windward election | approval %.2f | opposition %.2f%s"), Result.Approval, Opposition, *Log);
 }
 
 bool AWindwardSimulation::CanActInDistrict(int32 DistrictIndex, int32 LastMonth, int32 Cost, FText& OutReason) const
@@ -1710,6 +1826,7 @@ void AWindwardSimulation::StepMonth()
 	// After the happiness above was counted: high bills lower it from the next month on.
 	CloseEnergyBills();
 	StepDistricts();
+	StepOpposition();
 
 	// ----- Month report -----
 	LastMonthReport.Month = static_cast<int32>(EndedMonthHour / HoursPerMonth()) + 1;
@@ -1818,6 +1935,8 @@ void AWindwardSimulation::StepMonth()
 	}
 
 	RefreshMetrics();
+	LastMonthReport.Approval = GetApproval();
+	LastMonthReport.Opposition = Opposition;
 	{
 		int32 G7, G9, G11, G13;
 		GetGoalStars(G7, G9, G11, G13);
@@ -2357,30 +2476,24 @@ void AWindwardSimulation::CheckGameEnd()
 		return;
 	}
 
-	bool bEnd = false;
-	bool bWon = false;
-	FText Reason;
 	if (MonthsPastDebtLimit >= BankruptAfterMonths)
 	{
-		bEnd = true;
-		Reason = LOCTEXT("LoseMoney", "An outside administrator has taken over the town.");
+		Result.Reason = LOCTEXT("LoseMoney", "An outside administrator has taken over the town.");
 	}
 	else if (Metrics.MonthsElapsed >= (EndYear - StartYear + 1) * 12)
 	{
-		int32 G7, G9, G11, G13;
-		GetGoalStars(G7, G9, G11, G13);
-		bEnd = true;
-		bWon = G7 == 3 && G9 == 3 && G11 == 3 && G13 == 3;
-		Reason = bWon ? LOCTEXT("Win", "Windward reached all four goals.") : LOCTEXT("Missed", "Windward missed some goals.");
+		HoldElection();
 	}
-
-	if (bEnd)
+	else
 	{
-		bGameOver = true;
-		bPaused = true;
-		UE_LOG(LogTemp, Display, TEXT("Windward game over after %d months | %s"), Metrics.MonthsElapsed, *Reason.ToString());
-		OnGameEnded.Broadcast(bWon, Reason);
+		return;
 	}
+	Result.FinalYearCleanPercent = AverageCleanPercent(12);
+	bGameOver = true;
+	bPaused = true;
+	UE_LOG(LogTemp, Display, TEXT("Windward game over after %d months | %s | final-year clean power %.1f%% | %s"), Metrics.MonthsElapsed,
+		Result.bWon ? TEXT("won") : TEXT("not won"), Result.FinalYearCleanPercent, *Result.Reason.ToString());
+	OnGameEnded.Broadcast(Result.bWon, Result.Reason);
 }
 
 void AWindwardSimulation::Say(const TCHAR* Speaker, const TCHAR* Text, FName OnceFlag)

@@ -34,7 +34,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|UI")
 	bool bShowTownHallPanel = false;
 
-	/** Open tab of the Town Hall panel, counted from 0 (Money, Funding, Districts). */
+	/** Open tab of the Town Hall panel, counted from 0 (Money, Funding, Districts, Politics). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|UI", meta = (ClampMin = "0"))
 	int32 TownHallTab = 0;
 
@@ -132,6 +132,7 @@ private:
 	void DrawGoalsPanel(float S);
 	void DrawTownHallPanel(float S);
 	void DrawMilestonePanel(float S);
+	void DrawEndScreen(float S);
 	void DrawConstruction(float S);
 	void DrawMetricTooltip(float S);
 
@@ -176,6 +177,7 @@ private:
 	TMap<FName, float> Rolled;
 	double LastDrawTime = 0.0;
 	float DeltaSeconds = 0.0f;
-	FString EndBanner;
+	/** True from the end of the game until a reset. */
+	bool bShowEndScreen = false;
 	bool bBoundEvents = false;
 };
