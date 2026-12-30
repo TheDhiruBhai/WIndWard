@@ -247,6 +247,14 @@ struct FWindwardBuilding
 	/** Placed, but nobody builds yet. */
 	bool IsWaitingToStart() const { return bInConsultation || ProtestHoursLeft > 0 || RaisingHoursLeft > 0; }
 
+	/** Its consultation gets a petition whatever the Support is. False again once that has happened. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	bool bCertainPetition = false;
+
+	/** Road with a power line that the company builds for free on approval. Nothing else can be built there until then. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward")
+	TArray<FIntPoint> CompanyRoad;
+
 	/** Clean buildings: CO2 avoided so far by replacing coal power (tonnes). */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward")
 	float CO2SavedTonnes = 0.0f;
@@ -459,7 +467,11 @@ enum class EWindwardEventType : uint8
 	/** Coal fuel costs Amount more (0.25 = 25%). */
 	FuelShock,
 	/** The card for a project whose consultation failed. It has no month: the consultation opens it. */
-	Petition
+	Petition,
+	/** A company offers a free Building that it will own. It claims ClaimKW, but the building makes RealKW. */
+	Offer,
+	/** Every district gets Support. Only if the offer with Id Offer was accepted without checking its claim. */
+	Scandal
 };
 
 /** What an event's button does besides starting the event. */
@@ -472,7 +484,11 @@ enum class EWindwardButtonAction : uint8
 	/** Petition: approve a smaller and quieter project. */
 	SmallerDesign,
 	/** Petition: approve it as it is, at the cost of Support and maybe a protest. */
-	PushThrough
+	PushThrough,
+	/** Offer: the company builds it. */
+	AcceptOffer,
+	/** Offer: show the real figure and raise Awareness. The card stays open. */
+	CheckClaim
 };
 
 /** An event that is changing the town now. */
@@ -849,6 +865,27 @@ struct FWindwardStoryEvent
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") FText Text;
 	/** With buttons (up to 3) a card holds the clock until the player picks one. Without, it is a message. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") TArray<FWindwardEventButton> Buttons;
+	/** Button (0 = the first) that test commands pick if they have no choice for this event. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward", meta = (ClampMin = "0")) int32 TestButton = 0;
+
+	/** Offer: what the company builds. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Offer") TSoftObjectPtr<UWindwardBuildingData> Building;
+	/** Offer: maximum output the company claims, {0} in Text and CheckedText... */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Offer", meta = (ClampMin = "0")) float ClaimKW = 0.0f;
+	/** ...and what it really is, {1} in CheckedText. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Offer", meta = (ClampMin = "0")) float RealKW = 0.0f;
+	/** Offer: added to Text once the claim is checked. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Offer") FText CheckedText;
+	/** Offer: no part of the site may be in this district (index in Districts). -1 = anywhere. If District is set, all of the site is in that one. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Offer") int32 AvoidDistrict = -1;
+	/** Offer: it goes to consultation and always gets a petition. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Offer") bool bCertainPetition = false;
+	/** Offer: the company builds a road with a power line north from RoadFrom, up to its site in District. Otherwise the site is beside a powered road. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Offer") bool bBuildsRoad = false;
+	/** Offer: the road cell its own road starts from. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Offer") FIntPoint RoadFrom = FIntPoint::ZeroValue;
+	/** Scandal: Id of the offer it is about. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Offer") FName Offer;
 };
 
 /** A card that waits for the player. */
@@ -861,6 +898,8 @@ struct FWindwardCard
 	UPROPERTY() int32 Event = INDEX_NONE;
 	/** Petition: the building it is about. */
 	UPROPERTY() int32 BuildingId = INDEX_NONE;
+	/** Offer: the player has seen the real figure. */
+	UPROPERTY() bool bChecked = false;
 };
 
 /** What makes a Field Note appear, the first time it happens in a game. */
@@ -888,7 +927,9 @@ enum class EWindwardNoteTrigger : uint8
 	/** The Events tab lists a flood as coming. */
 	FloodForecast,
 	/** A project goes into consultation. */
-	Consultation
+	Consultation,
+	/** An investor makes an offer. */
+	InvestorOffer
 };
 
 /** One row of the Field Note table. */
@@ -1341,6 +1382,10 @@ public:
 	/** ...and the months it delays the start. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Planning", meta = (ClampMin = "0"))
 	int32 ProtestMonths = 2;
+
+	/** Awareness every district gains when the player checks an investor's claim. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Events")
+	float ClaimCheckAwareness = 5.0f;
 
 	/** AddSupport() amount around the plant when its closure is announced. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Coal")
@@ -2152,6 +2197,12 @@ public:
 	/** Text of the open card, with names and figures filled in. */
 	FText GetOpenCardText() const;
 
+	/** A warning for the open card: accepting would break a promise. Empty if not. */
+	FText GetOpenCardWarning() const;
+
+	/** False for a button that is no longer on the open card: the check of a claim that is already checked. */
+	bool IsEventButtonShown(int32 Button) const;
+
 	/** False if this button (0 = the first) of the open card can't be picked now; OutReason says why. */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Story Events")
 	bool CanPickEventButton(int32 Button, FText& OutReason) const;
@@ -2161,8 +2212,8 @@ public:
 	bool PickEventButton(int32 Button);
 
 	/**
-	 * Buttons (0 = the first) that AdvanceHours and AdvanceToMonthEnd pick, by event Id. For other events they pick the first one,
-	 * or the last one with bLastForOthers. Until the next new game.
+	 * Buttons (0 = the first) that AdvanceHours and AdvanceToMonthEnd pick, by event Id. For other events they pick the row's
+	 * TestButton, or the last one with bLastForOthers. Until the next new game.
 	 */
 	void SetEventChoices(const TMap<FName, int32>& Choices, bool bLastForOthers = false) { EventChoices = Choices; bPickLastButton = bLastForOthers; }
 
@@ -2477,6 +2528,15 @@ private:
 	void StartBuilding(const FWindwardBuilding& B);
 	/** Removes the building from the map, without any money. */
 	void TakeDownBuilding(int32 Index);
+	/** Land, and nothing built, planned or blocked on any of these cells. */
+	bool IsSiteFree(const FIntPoint& Origin, const FIntPoint& Size, FText& OutReason) const;
+	/** A company will build its road here once its project is approved. */
+	bool IsKeptForRoad(const FIntPoint& C) const;
+	/** Where an offer's building and its own road would go now. False if there is no room; OutReason says why. */
+	bool FindOfferSite(const FWindwardStoryEvent& Offer, FIntPoint& OutOrigin, TArray<FIntPoint>& OutRoad, FText& OutReason) const;
+	/** PlaceBuilding without the checks. With an Offer it gets that company's real output, petition and road. */
+	int32 PlaceUnchecked(UWindwardBuildingData* Data, FIntPoint Origin, bool bRotated, bool bPlayerBuilt, bool bLivedIn, EWindwardOwner ForOwner,
+		const FWindwardStoryEvent* Offer = nullptr, const TArray<FIntPoint>& Road = TArray<FIntPoint>());
 	/** The running event of this type, or null. */
 	const FWindwardActiveEvent* FindActiveEvent(EWindwardEventType Type) const;
 	bool IsInRiverside(const FIntPoint& C) const { return C.X >= RiversideMinCell.X && C.Y >= RiversideMinCell.Y && C.X <= RiversideMaxCell.X && C.Y <= RiversideMaxCell.Y; }
@@ -2755,6 +2815,11 @@ private:
 	/** Cards still to answer. The first one is on screen. */
 	UPROPERTY()
 	TArray<FWindwardCard> EventQueue;
+	/** Ids of the investor offers the player accepted, and of those whose claim the player checked. */
+	UPROPERTY()
+	TArray<FName> AcceptedOffers;
+	UPROPERTY()
+	TArray<FName> CheckedOffers;
 	UPROPERTY()
 	TArray<FWindwardActiveEvent> ActiveEvents;
 	/** See SetEventChoices. */

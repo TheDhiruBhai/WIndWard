@@ -1900,7 +1900,15 @@ void AWindwardHUD::DrawEventCard(float S)
 		return;
 	}
 	UFont* Small = GEngine->GetSmallFont();
-	const int32 NumButtons = FMath::Min(E->Buttons.Num(), AWindwardSimulation::MaxEventButtons);
+	TArray<int32> Shown;
+	for (int32 i = 0; i < E->Buttons.Num(); ++i)
+	{
+		if (Simulation->IsEventButtonShown(i))
+		{
+			Shown.Add(i);
+		}
+	}
+	const int32 NumButtons = Shown.Num();
 	const float Pad = 24.0f * S, LineH = 19.0f * S, BtnH = 34.0f * S, BtnGap = 8.0f * S;
 	const float W = 560.0f * S, TextY = 74.0f * S;
 	const float X = (Canvas->SizeX - W) * 0.5f, Y = Canvas->SizeY * 0.28f;
@@ -1912,10 +1920,14 @@ void AWindwardHUD::DrawEventCard(float S)
 	DrawLabel(FString::Printf(TEXT("%s %d"), MonthName(M.Month), M.Year), X + Pad, Y + 16.0f * S, ColMuted, Small, 0.95f * S);
 	DrawLabel(E->Title.ToString(), X + Pad, Y + 34.0f * S, ColText, Small, 1.7f * S);
 	EventTextLines = DrawWrapped(Simulation->GetOpenCardText().ToString(), X + Pad, Y + TextY, W - 2.0f * Pad, ColText, 1.05f * S, LineH);
+	if (const FText Warning = Simulation->GetOpenCardWarning(); !Warning.IsEmpty())
+	{
+		EventTextLines += DrawWrapped(Warning.ToString(), X + Pad, Y + TextY + (EventTextLines + 0.5f) * LineH, W - 2.0f * Pad, ColBad, 1.05f * S, LineH) + 1;
+	}
 
 	float BY = Y + TextY + EventTextLines * LineH + 16.0f * S;
 	AWindwardSimulation* Sim = Simulation;
-	for (int32 i = 0; i < NumButtons; ++i)
+	for (const int32 i : Shown)
 	{
 		FText Why;
 		const bool bCan = Sim->CanPickEventButton(i, Why);

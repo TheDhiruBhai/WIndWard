@@ -143,6 +143,38 @@ AWindwardSimulation::AWindwardSimulation()
 	AddButton(Petition, LOCTEXT("EvPetitionPush", "Push through"));
 	Petition.Buttons[2].Action = EWindwardButtonAction::PushThrough;
 
+	auto AddOffer = [&](const TCHAR* Id, int32 Month, const FText& Title, const FText& Text, const TCHAR* Building, float ClaimKW, float RealKW) -> FWindwardStoryEvent&
+	{
+		FWindwardStoryEvent& E = AddEvent(Id, Month, EWindwardEventType::Offer, Title, Text);
+		E.Building = TSoftObjectPtr<UWindwardBuildingData>(FSoftObjectPath(Building));
+		E.ClaimKW = ClaimKW;
+		E.RealKW = RealKW;
+		AddButton(E, LOCTEXT("EvOfferAccept", "Accept"));
+		E.Buttons[0].Action = EWindwardButtonAction::AcceptOffer;
+		AddButton(E, LOCTEXT("EvOfferCheck", "Check the claim, {0} coins"), 100);
+		E.Buttons[1].Action = EWindwardButtonAction::CheckClaim;
+		AddButton(E, LOCTEXT("EvOfferDecline", "Decline"));
+		E.TestButton = 2;
+		return E;
+	};
+	FWindwardStoryEvent& Wrenhallow = AddOffer(TEXT("WrenhallowOffer"), 9, LOCTEXT("EvWrenhallow", "Wrenhallow Solar"),
+		LOCTEXT("EvWrenhallowT", "Wrenhallow Solar offers to build a solar farm beside one of our powered roads. It costs the town nothing, and the company owns it and sells the power. The brochure promises up to {0} kW of clean power."),
+		TEXT("/Game/CityBuilder/Buildings/DA_CommunitySolar.DA_CommunitySolar"), 250.0f, 125.0f);
+	Wrenhallow.CheckedText = LOCTEXT("EvWrenhallowC", "Your engineer has checked the figures: it will make {1} kW at most, not {0} kW.");
+	Wrenhallow.AvoidDistrict = 0;
+	FWindwardStoryEvent& Skerrowby = AddOffer(TEXT("SkerrowbyOffer"), 14, LOCTEXT("EvSkerrowby", "Skerrowby Wind"),
+		LOCTEXT("EvSkerrowbyT", "Skerrowby Wind offers to build a wind turbine of up to {0} kW in North Ridge. It costs the town nothing, and the company owns it and sells the power. The plan needs a consultation, and people there are already collecting signatures against it. Once it is approved, the company also builds the road and the power line to it."),
+		TEXT("/Game/CityBuilder/Buildings/DA_CommunityWind.DA_CommunityWind"), 500.0f, 500.0f);
+	Skerrowby.CheckedText = LOCTEXT("EvSkerrowbyC", "Your engineer has checked the figures: the claim is honest, it can make {1} kW.");
+	Skerrowby.District = 0;
+	Skerrowby.bCertainPetition = true;
+	Skerrowby.bBuildsRoad = true;
+	Skerrowby.RoadFrom = FIntPoint(20, 10);
+	FWindwardStoryEvent& Scandal = AddEvent(TEXT("WrenhallowScandal"), 30, EWindwardEventType::Scandal, LOCTEXT("EvScandal", "Wrenhallow scandal"),
+		LOCTEXT("EvScandalT", "Reporters found that the Wrenhallow solar farm makes half of what the company claimed, and that the town never checked. People feel misled."));
+	Scandal.Offer = TEXT("WrenhallowOffer");
+	Scandal.Support = -10;
+
 	auto AddNote = [this](EWindwardNoteTrigger Trigger, const FText& Title, const FText& Text, float Amount = 0.0f)
 	{
 		FWindwardFieldNote& N = FieldNotes.AddDefaulted_GetRef();
@@ -173,6 +205,8 @@ AWindwardSimulation::AWindwardSimulation()
 		LOCTEXT("NoteFloodT", "Defences cost 1,000 coins. Flood repairs cost 2,000. Preparing is cheaper than repairing."));
 	AddNote(EWindwardNoteTrigger::Consultation, LOCTEXT("NotePlanning", "Planning"),
 		LOCTEXT("NotePlanningT", "Big projects change places people care about. Listening early is usually faster than fighting a protest later."));
+	AddNote(EWindwardNoteTrigger::InvestorOffer, LOCTEXT("NoteClaim", "Check the claim"),
+		LOCTEXT("NoteClaimT", "Greenwashing makes something look greener than it is. Ask for the real figures before you sign."));
 	MonthHints = {
 		LOCTEXT("Hint1", "Click the coal plant. It makes all your power and all your smoke."),
 		LOCTEXT("Hint2", "Point at Power now. Demand jumps when the evening lights come on."),
@@ -363,6 +397,8 @@ void AWindwardSimulation::StartNewGame()
 	BillMonths.Reset();
 	DistrictsWithNewPower.Reset();
 	EventQueue.Reset();
+	AcceptedOffers.Reset();
+	CheckedOffers.Reset();
 	ActiveEvents.Reset();
 	EventChoices.Reset();
 	bPickLastButton = false;
@@ -669,15 +705,13 @@ int32 AWindwardSimulation::GetRaisingMonthsLeft(const FWindwardBuilding& Buildin
 	return HoursToMonths(Building.RaisingHoursLeft);
 }
 
-bool AWindwardSimulation::CanPlaceBuilding(UWindwardBuildingData* Data, FIntPoint Origin, bool bRotated, FText& OutReason, bool bIgnoreCost, EWindwardOwner ForOwner) const
+bool AWindwardSimulation::IsKeptForRoad(const FIntPoint& C) const
 {
-	if (!Data)
-	{
-		OutReason = LOCTEXT("NoData", "Pick a building first.");
-		return false;
-	}
+	return Buildings.ContainsByPredicate([&C](const FWindwardBuilding& B) { return B.CompanyRoad.Contains(C); });
+}
 
-	const FIntPoint Size = bRotated ? FIntPoint(Data->Footprint.Y, Data->Footprint.X) : Data->Footprint;
+bool AWindwardSimulation::IsSiteFree(const FIntPoint& Origin, const FIntPoint& Size, FText& OutReason) const
+{
 	for (int32 Y = Origin.Y; Y < Origin.Y + Size.Y; ++Y)
 	{
 		for (int32 X = Origin.X; X < Origin.X + Size.X; ++X)
@@ -702,12 +736,28 @@ bool AWindwardSimulation::CanPlaceBuilding(UWindwardBuildingData* Data, FIntPoin
 			const FIntPoint C(X, Y);
 			const FIntPoint I = C;
 			const bool bGridBlocked = GridBlocked(C);
-			if (CellBuilding.Get(I) != INDEX_NONE || RoadLayer.Get(I) || LineLayer.Get(I) || bGridBlocked)
+			if (CellBuilding.Get(I) != INDEX_NONE || RoadLayer.Get(I) || LineLayer.Get(I) || bGridBlocked || IsKeptForRoad(C))
 			{
 				OutReason = LOCTEXT("Taken", "Space is taken.");
 				return false;
 			}
 		}
+	}
+	return true;
+}
+
+bool AWindwardSimulation::CanPlaceBuilding(UWindwardBuildingData* Data, FIntPoint Origin, bool bRotated, FText& OutReason, bool bIgnoreCost, EWindwardOwner ForOwner) const
+{
+	if (!Data)
+	{
+		OutReason = LOCTEXT("NoData", "Pick a building first.");
+		return false;
+	}
+
+	const FIntPoint Size = bRotated ? FIntPoint(Data->Footprint.Y, Data->Footprint.X) : Data->Footprint;
+	if (!IsSiteFree(Origin, Size, OutReason))
+	{
+		return false;
 	}
 	if (Data->bNeedsRoadAccess && !TouchesRoad(Origin, Size))
 	{
@@ -749,7 +799,12 @@ int32 AWindwardSimulation::PlaceBuilding(UWindwardBuildingData* Data, FIntPoint 
 	{
 		return INDEX_NONE;
 	}
+	return PlaceUnchecked(Data, Origin, bRotated, bPlayerBuilt, bLivedIn, ForOwner);
+}
 
+int32 AWindwardSimulation::PlaceUnchecked(UWindwardBuildingData* Data, FIntPoint Origin, bool bRotated, bool bPlayerBuilt, bool bLivedIn, EWindwardOwner ForOwner,
+	const FWindwardStoryEvent* Offer, const TArray<FIntPoint>& Road)
+{
 	FWindwardBuilding B;
 	B.Id = NextBuildingId++;
 	B.Data = Data;
@@ -772,7 +827,13 @@ int32 AWindwardSimulation::PlaceBuilding(UWindwardBuildingData* Data, FIntPoint 
 		B.RaisingHoursLeft = SharesRaiseMonths * HoursPerMonth();
 		B.BuildProgress = 0.0f;
 	}
-	if (bPlayerBuilt && bConsultations && ConsultedBuildings.Contains(Data->GetFName()))
+	if (Offer)
+	{
+		B.MaxOutputKW = Offer->RealKW;
+		B.bCertainPetition = Offer->bCertainPetition;
+		B.CompanyRoad = Road;
+	}
+	if (B.bCertainPetition || (bPlayerBuilt && bConsultations && ConsultedBuildings.Contains(Data->GetFName())))
 	{
 		B.bConsulted = B.bInConsultation = true;
 		B.ConsultationHoursLeft = FMath::Max(1, ConsultationMonths) * HoursPerMonth();
@@ -1004,6 +1065,13 @@ void AWindwardSimulation::ApproveProject(FWindwardBuilding& B, bool bProtest)
 {
 	B.bInConsultation = false;
 	B.ConsultationHoursLeft = 0;
+	if (B.CompanyRoad.Num() > 0)
+	{
+		const TArray<FIntPoint> Road = MoveTemp(B.CompanyRoad);
+		B.CompanyRoad.Reset();
+		const int32 Built = AddRoadCells(Road, false, true);
+		UE_LOG(LogTemp, Display, TEXT("Windward planning, month %d | the company builds %d road cells with a power line"), CurrentLedger.Month, Built);
+	}
 	B.ProtestHoursLeft = bProtest ? ProtestMonths * HoursPerMonth() : 0;
 	const int32 District = GetDistrictAt(B.Origin);
 	const FString Name = B.Data->DisplayName.ToString();
@@ -1035,7 +1103,8 @@ void AWindwardSimulation::StepConsultations()
 		const int32 District = GetDistrictAt(B.Origin);
 		const float Support = DistrictStates.IsValidIndex(District) ? DistrictStates[District].Support : 100.0f;
 		const int32 Row = StoryEvents.IndexOfByPredicate([](const FWindwardStoryEvent& E) { return E.Type == EWindwardEventType::Petition && E.Buttons.Num() > 0; });
-		const bool bApproved = Support >= ConsultationMinSupport || Row == INDEX_NONE;
+		const bool bApproved = (Support >= ConsultationMinSupport && !B.bCertainPetition) || Row == INDEX_NONE;
+		B.bCertainPetition = false;
 		UE_LOG(LogTemp, Display, TEXT("Windward planning, month %d | %s: Support %.2f, %s"), CurrentLedger.Month, *B.Data->GetName(), Support, bApproved ? TEXT("approved") : TEXT("petition"));
 		if (bApproved)
 		{
@@ -2046,6 +2115,11 @@ void AWindwardSimulation::StepEvents()
 		{
 			continue;
 		}
+		if (E.Type == EWindwardEventType::Scandal && (!AcceptedOffers.Contains(E.Offer) || CheckedOffers.Contains(E.Offer)))
+		{
+			UE_LOG(LogTemp, Display, TEXT("Windward event, month %d | %s: nothing to report"), Month, *E.Id.ToString());
+			continue;
+		}
 		bool bHasFreeButton = false;
 		for (int32 Button = 0; Button < FMath::Min(E.Buttons.Num(), MaxEventButtons); ++Button)
 		{
@@ -2055,6 +2129,10 @@ void AWindwardSimulation::StepEvents()
 		{
 			EventQueue.AddDefaulted_GetRef().Event = i;
 			UE_LOG(LogTemp, Display, TEXT("Windward event, month %d | %s: card"), Month, *E.Id.ToString());
+			if (E.Type == EWindwardEventType::Offer)
+			{
+				GiveNotes(EWindwardNoteTrigger::InvestorOffer);
+			}
 			continue;
 		}
 		if (E.Buttons.Num() > 0)
@@ -2079,7 +2157,7 @@ void AWindwardSimulation::StepEvents()
 
 void AWindwardSimulation::StartEvent(const FWindwardStoryEvent& Event, int32 Months)
 {
-	if (Event.Type == EWindwardEventType::Message || Event.Type == EWindwardEventType::Petition)
+	if (Event.Type == EWindwardEventType::Message || Event.Type == EWindwardEventType::Petition || Event.Type == EWindwardEventType::Offer)
 	{
 		return;
 	}
@@ -2108,6 +2186,10 @@ void AWindwardSimulation::StartEvent(const FWindwardStoryEvent& Event, int32 Mon
 			}
 		}
 	}
+	if (Event.Type == EWindwardEventType::Scandal)
+	{
+		AddTownSupport(Event.Support, Event.Title);
+	}
 	FWindwardActiveEvent& A = ActiveEvents.AddDefaulted_GetRef();
 	A.Type = Event.Type;
 	A.Title = Event.Title;
@@ -2134,6 +2216,20 @@ bool AWindwardSimulation::CanPickEventButton(int32 Button, FText& OutReason) con
 		const FWindwardBuilding* Project = FindBuilding(EventQueue[0].BuildingId);
 		return CanHoldMeeting(Project ? GetDistrictAt(Project->Origin) : INDEX_NONE, OutReason);
 	}
+	if (!IsEventButtonShown(Button))
+	{
+		OutReason = LOCTEXT("EventChecked", "Already checked.");
+		return false;
+	}
+	if (E->Buttons[Button].Action == EWindwardButtonAction::AcceptOffer)
+	{
+		FIntPoint Origin;
+		TArray<FIntPoint> Road;
+		if (!FindOfferSite(*E, Origin, Road, OutReason))
+		{
+			return false;
+		}
+	}
 	const int32 Cost = E->Buttons[Button].Cost;
 	if (Cost > 0 && Metrics.Money < Cost)
 	{
@@ -2154,6 +2250,19 @@ bool AWindwardSimulation::PickEventButton(int32 Button)
 	}
 	const FWindwardCard Card = EventQueue[0];
 	const FWindwardStoryEvent& E = StoryEvents[Card.Event];
+	if (E.Buttons[Button].Action == EWindwardButtonAction::CheckClaim)
+	{
+		// The card stays open, now with the real figure.
+		TrySpend(E.Buttons[Button].Cost, TEXT("ClaimChecks"), LOCTEXT("LedgerClaims", "Claims checked"));
+		EventQueue[0].bChecked = true;
+		CheckedOffers.AddUnique(E.Id);
+		for (FWindwardDistrict& D : DistrictStates)
+		{
+			D.Awareness = FMath::Clamp(D.Awareness + ClaimCheckAwareness, 0.0f, 100.0f);
+		}
+		UE_LOG(LogTemp, Display, TEXT("Windward event, month %d | %s: claim %.0f kW, really %.0f kW, average Awareness %.1f"), CurrentLedger.Month, *E.Id.ToString(), E.ClaimKW, E.RealKW, GetAverageAwareness());
+		return true;
+	}
 	EventQueue.RemoveAt(0);
 	const FWindwardEventButton& B = E.Buttons[Button];
 	UE_LOG(LogTemp, Display, TEXT("Windward event, month %d | %s: picked \"%s\""), CurrentLedger.Month, *E.Id.ToString(), *FText::Format(B.Label, GetEventButtonCost(B)).ToString());
@@ -2164,6 +2273,17 @@ bool AWindwardSimulation::PickEventButton(int32 Button)
 	else if (B.Action != EWindwardButtonAction::HoldMeeting && B.Cost > 0)
 	{
 		TrySpend(B.Cost, E.Id, E.Title);
+	}
+	if (B.Action == EWindwardButtonAction::AcceptOffer)
+	{
+		FIntPoint Origin;
+		TArray<FIntPoint> Road;
+		if (FindOfferSite(E, Origin, Road, Reason))
+		{
+			AcceptedOffers.AddUnique(E.Id);
+			PlaceUnchecked(E.Building.LoadSynchronous(), Origin, false, true, true, EWindwardOwner::Developer, &E, Road);
+			UE_LOG(LogTemp, Display, TEXT("Windward event, month %d | %s: site at (%d,%d), %.0f kW, %d cells of its own road"), CurrentLedger.Month, *E.Id.ToString(), Origin.X, Origin.Y, E.RealKW, Road.Num());
+		}
 	}
 	if (FWindwardBuilding* Project = FindBuilding(Card.BuildingId))
 	{
@@ -2201,7 +2321,7 @@ void AWindwardSimulation::AnswerEvents()
 	while (const FWindwardStoryEvent* E = GetOpenEvent())
 	{
 		const int32* Planned = EventChoices.Find(E->Id);
-		const int32 Default = bPickLastButton ? FMath::Min(E->Buttons.Num(), MaxEventButtons) - 1 : 0;
+		const int32 Default = bPickLastButton ? FMath::Min(E->Buttons.Num(), MaxEventButtons) - 1 : E->TestButton;
 		if (PickEventButton(Planned ? *Planned : Default))
 		{
 			continue;
@@ -2237,7 +2357,141 @@ FText AWindwardSimulation::GetOpenCardText() const
 			FMath::CeilToInt(ConsultationMinSupport), FMath::RoundToInt(SmallerDesignOutputCut * 100.0f), FMath::RoundToInt(SmallerDesignNoiseCut * 100.0f),
 			FMath::Abs(PushThroughSupport), FMath::RoundToInt(ProtestChance * 100.0f), ProtestMonths }));
 	}
+	if (E->Type == EWindwardEventType::Offer)
+	{
+		const FString Text = EventQueue[0].bChecked ? E->Text.ToString() + TEXT(" ") + E->CheckedText.ToString() : E->Text.ToString();
+		return FText::FromString(FString::Format(*Text, { FMath::RoundToInt(E->ClaimKW), FMath::RoundToInt(E->RealKW) }));
+	}
 	return E->Text;
+}
+
+FText AWindwardSimulation::GetOpenCardWarning() const
+{
+	const FWindwardStoryEvent* E = GetOpenEvent();
+	if (!E || E->Type != EWindwardEventType::Offer)
+	{
+		return FText::GetEmpty();
+	}
+	for (const FWindwardPromise& P : Promises)
+	{
+		const FWindwardPromiseInfo* Info = FindPromiseInfo(P.Id);
+		if (Info && Info->Rule == EWindwardPromiseRule::ProtectDistrict && Info->District == E->District && P.State != EWindwardPromiseState::Broken)
+		{
+			return FText::Format(LOCTEXT("OfferPromise", "Careful: your promise \"{0}\" breaks when building starts."), FText::Format(Info->Title, Info->Target));
+		}
+	}
+	return FText::GetEmpty();
+}
+
+bool AWindwardSimulation::IsEventButtonShown(int32 Button) const
+{
+	const FWindwardStoryEvent* E = GetOpenEvent();
+	return E && Button < MaxEventButtons && E->Buttons.IsValidIndex(Button) && !(EventQueue[0].bChecked && E->Buttons[Button].Action == EWindwardButtonAction::CheckClaim);
+}
+
+bool AWindwardSimulation::FindOfferSite(const FWindwardStoryEvent& Offer, FIntPoint& OutOrigin, TArray<FIntPoint>& OutRoad, FText& OutReason) const
+{
+	OutRoad.Reset();
+	const UWindwardBuildingData* Data = Offer.Building.LoadSynchronous();
+	if (!Data)
+	{
+		OutReason = LOCTEXT("OfferNoData", "This building does not exist.");
+		return false;
+	}
+	const FIntPoint Size = Data->Footprint;
+	auto Fits = [&](const FIntPoint& Origin)
+	{
+		for (int32 Y = Origin.Y; Y < Origin.Y + Size.Y; ++Y)
+		{
+			for (int32 X = Origin.X; X < Origin.X + Size.X; ++X)
+			{
+				const int32 District = GetDistrictAt(FIntPoint(X, Y));
+				if ((Offer.District >= 0 && District != Offer.District) || (Offer.AvoidDistrict >= 0 && District == Offer.AvoidDistrict))
+				{
+					return false;
+				}
+			}
+		}
+		FText Why;
+		return IsSiteFree(Origin, Size, Why);
+	};
+
+	if (Offer.bBuildsRoad)
+	{
+		if (!HasRoad(Offer.RoadFrom) || !Districts.IsValidIndex(Offer.District))
+		{
+			OutReason = LOCTEXT("OfferNoStart", "The road it starts from is gone.");
+			return false;
+		}
+		OutRoad.Add(Offer.RoadFrom);
+		for (FIntPoint C(Offer.RoadFrom.X, Offer.RoadFrom.Y - 1); C.Y >= Districts[Offer.District].MinCell.Y; --C.Y)
+		{
+			if (!IsBuildable(C) || CellBuilding.Get(C) != INDEX_NONE)
+			{
+				break;
+			}
+			OutRoad.Add(C);
+			// The first spot on either side that touches the end of the road.
+			for (int32 Back = 0; Back < Size.Y; ++Back)
+			{
+				for (const int32 X : { C.X + 1, C.X - Size.X })
+				{
+					if (Fits(FIntPoint(X, C.Y - Back)))
+					{
+						OutOrigin = FIntPoint(X, C.Y - Back);
+						return true;
+					}
+				}
+			}
+		}
+		OutReason = LOCTEXT("OfferNoRoute", "No free way for its road.");
+		return false;
+	}
+
+	// Beside a powered road: the lowest free spot, on land without a zone if there is any.
+	bool bFound = false, bBestZoned = false;
+	for (const TPair<FIntPoint, uint8>& P : RoadLayer.Cells)
+	{
+		const FIntPoint R = P.Key;
+		if (!P.Value || !HasPowerLine(R) || !IsCellPowered(R))
+		{
+			continue;
+		}
+		TArray<FIntPoint> Spots;
+		for (int32 Back = 0; Back < Size.Y; ++Back)
+		{
+			Spots.Add(FIntPoint(R.X + 1, R.Y - Back));
+			Spots.Add(FIntPoint(R.X - Size.X, R.Y - Back));
+		}
+		for (int32 Back = 0; Back < Size.X; ++Back)
+		{
+			Spots.Add(FIntPoint(R.X - Back, R.Y + 1));
+			Spots.Add(FIntPoint(R.X - Back, R.Y - Size.Y));
+		}
+		for (const FIntPoint& Spot : Spots)
+		{
+			if (!Fits(Spot))
+			{
+				continue;
+			}
+			bool bZoned = false;
+			for (int32 Y = Spot.Y; Y < Spot.Y + Size.Y; ++Y)
+			{
+				for (int32 X = Spot.X; X < Spot.X + Size.X; ++X)
+				{
+					bZoned |= ZoneLayer.Get(FIntPoint(X, Y)) != 0;
+				}
+			}
+			if (!bFound || (bZoned != bBestZoned ? bBestZoned : Spot.Y != OutOrigin.Y ? Spot.Y < OutOrigin.Y : Spot.X < OutOrigin.X))
+			{
+				bFound = true;
+				bBestZoned = bZoned;
+				OutOrigin = Spot;
+			}
+		}
+	}
+	OutReason = bFound ? FText::GetEmpty() : LOCTEXT("OfferNoRoom", "No room beside a powered road.");
+	return bFound;
 }
 
 void AWindwardSimulation::GiveNotes(EWindwardNoteTrigger Trigger, float Value)
@@ -3516,6 +3770,7 @@ namespace
 		case EWindwardEventType::CalmSpell: return bBlackout || bHomes || Part == TEXT("CleanPower");
 		case EWindwardEventType::Flood: return bBlackout || bHomes || Part == TEXT("Support") || Part == TEXT("CleanPower");
 		case EWindwardEventType::Heatwave: return bBlackout || bHomes || Part == TEXT("EnergyUse");
+		case EWindwardEventType::Scandal: return Part == TEXT("Support");
 		default: return false;
 		}
 	}
@@ -4120,7 +4375,7 @@ bool AWindwardSimulation::LotIsFree(const FIntPoint& Origin, const FIntPoint& Si
 			if (!InBounds(C)) return false;
 			const FIntPoint I = C;
 			if (ZoneLayer.Get(I) != static_cast<uint8>(Zone) || CellBuilding.Get(I) != INDEX_NONE || RoadLayer.Get(I) || LineLayer.Get(I)) return false;
-			if (GridBlocked(C)) return false;
+			if (GridBlocked(C) || IsKeptForRoad(C)) return false;
 		}
 	}
 	return true;

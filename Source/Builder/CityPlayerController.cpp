@@ -1250,7 +1250,7 @@ namespace
 		int32 StartingMoney = 0;
 		/** Election promises, by their Id in the promise table. */
 		TArray<FName> Promises;
-		/** Button to pick (0 = the first) on the card of these story events. The others get the first button. */
+		/** Button to pick (0 = the first) on the card of these story events. The others get the row's TestButton: the first, or Decline for an investor's offer. */
 		TMap<FName, int32> EventChoices;
 		/** The others get the last button instead. */
 		bool bLastButton = false;
@@ -1305,6 +1305,9 @@ namespace
 			{ TEXT("OneTurbineDefended"), { Borrow, Turbine }, 0, {}, Defences },
 			// A petition gets the first button, the public meeting. If that is not possible, the first free one: the smaller design.
 			{ .Name = TEXT("Consulted"), .Steps = { Borrow, Turbine }, .EventChoices = Defences, .bConsult = true },
+			// Accepts both offers without a check and pushes Skerrowby's turbine through. The plan's own turbine skips consultation.
+			{ .Name = TEXT("Investors"), .Steps = { Borrow, Turbine }, .EventChoices = { { FName(TEXT("FloodForecast")), 0 },
+				{ FName(TEXT("WrenhallowOffer")), 0 }, { FName(TEXT("SkerrowbyOffer")), 0 }, { FName(TEXT("Petition")), 2 } } },
 			{ TEXT("GrantMissed"), { Campaigns, Grant } },
 			{ TEXT("GrantKept"), { Borrow, Turbine, Campaigns, Grant } },
 			{ TEXT("DevTurbine"), { DevTurbine } },
@@ -1617,7 +1620,7 @@ void ACityPlayerController::WindwardPick(int32 Button)
 		return;
 	}
 	const FString Id = Card->Id.ToString();
-	const FString Text = Simulation->GetOpenCardText().ToString();
+	const FString Text = Simulation->GetOpenCardText().ToString() + TEXT(" ") + Simulation->GetOpenCardWarning().ToString();
 	FText Why;
 	Simulation->CanPickEventButton(Button - 1, Why);
 	const bool bDone = Simulation->PickEventButton(Button - 1);
