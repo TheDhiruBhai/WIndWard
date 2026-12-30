@@ -193,7 +193,15 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Windward")
 	void ToggleGameUI();
 
-	/** F9, or ResetDemoTown in the console: resets the demo back to the smoky starting town. */
+	/** F9, or WindwardNewGame in the console: resets the town and lets the player pick promises before the clock starts. */
+	UFUNCTION(Exec, BlueprintCallable, Category = "Windward")
+	void WindwardNewGame();
+
+	/** Console test: a new game with these promises (ids joined by +, or none), without the choice screen. */
+	UFUNCTION(Exec)
+	void WindwardPromises(const FString& Ids);
+
+	/** Console: resets the town to the smoky start, without the promise choice and without a pause. */
 	UFUNCTION(Exec, BlueprintCallable, Category = "Windward")
 	void ResetDemoTown();
 
@@ -210,6 +218,11 @@ private:
 	void EnsureAssetsLoaded();
 	void EnsureGhostBuildingActor();
 	void ResetActiveDrags();
+	void ResetTown();
+	/** For test commands: if the player is still picking promises, start the game with the ones picked so far. */
+	void SkipPromiseChoice();
+	/** Picks these and starts the clock. Right after ResetTown(). */
+	void StartTermWith(const TArray<FName>& Ids);
 	bool TraceCursorToGround(FVector& OutHitLocation) const;
 	void UpdateBuildingPreview(const FVector& GroundLocation);
 	void UpdateRoadPreview(const FVector& GroundLocation);

@@ -32,6 +32,9 @@ namespace
 		return FText::AsNumber(Value).ToString();
 	}
 
+	/** Place of the Politics tab in the Town Hall panel. */
+	constexpr int32 GPoliticsTab = 3;
+
 	const TCHAR* MonthName(int32 Month)
 	{
 		static const TCHAR* Names[] = { TEXT("Jan"), TEXT("Feb"), TEXT("Mar"), TEXT("Apr"), TEXT("May"), TEXT("Jun"),
@@ -60,6 +63,12 @@ bool AWindwardHUD::EnsureRefs()
 		Simulation->OnGameEnded.AddDynamic(this, &AWindwardHUD::HandleGameEnded);
 		Simulation->OnMonthPassed.AddDynamic(this, &AWindwardHUD::HandleMonthPassed);
 		Simulation->OnGameReset.AddDynamic(this, &AWindwardHUD::HandleGameReset);
+		Simulation->OnGameStarted.AddDynamic(this, &AWindwardHUD::OpenPromiseChoice);
+		if (Simulation->HasActorBegunPlay())
+		{
+			// The game started before this HUD did.
+			OpenPromiseChoice();
+		}
 		if (bReplaceDebugText)
 		{
 			Simulation->bShowDebugOnScreen = false;
@@ -309,7 +318,8 @@ void AWindwardHUD::DrawHUD()
 	{
 		DrawGoalsPanel(S);
 	}
-	if (bShowTownHallPanel)
+	// The game waits for the promise choice, so it stays in view.
+	if (bShowTownHallPanel || (Simulation->IsChoosingPromises() && !bShowGoalsPanel))
 	{
 		DrawTownHallPanel(S);
 	}
@@ -1214,6 +1224,16 @@ void AWindwardHUD::ToggleTownHallPanel()
 	bShowGoalsPanel = false;
 }
 
+void AWindwardHUD::OpenPromiseChoice()
+{
+	if (Simulation && Simulation->BeginPromiseChoice())
+	{
+		bShowTownHallPanel = true;
+		bShowGoalsPanel = false;
+		TownHallTab = GPoliticsTab;
+	}
+}
+
 void AWindwardHUD::DrawTownHallPanel(float S)
 {
 	const FWindwardLedger Last = Simulation->GetLastLedger();
@@ -1223,8 +1243,8 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	struct FRow { FString Label; FString Value; FLinearColor Color; FLinearColor LabelColor = ColText; };
 	/** Blocked = why the button can't be used now (empty = it can). Shown under the buttons. */
 	struct FAction { FString Label; TFunction<void()> OnClick; bool bActive = false; FString Blocked; };
-	/** To add a feature to this panel, add a section to a tab, or add rows and buttons to one below. A section's buttons share one line. */
-	struct FSection { FString Title; FString EmptyText; TArray<FRow> Rows; TArray<FAction> Actions; };
+	/** To add a feature to this panel, add a section to a tab, or add rows and buttons to one below. A section's buttons share one line. bReasonOnButton = the buttons already say why they are blocked. */
+	struct FSection { FString Title; FString EmptyText; TArray<FRow> Rows; TArray<FAction> Actions; bool bReasonOnButton = false; };
 	/** Each tab has a left and a right column. To add a tab, add it to Tabs below; the tab buttons share the width. */
 	struct FTab { FString Name; TArray<FSection> Columns[2]; };
 	TArray<FTab> Tabs;
@@ -1232,7 +1252,7 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	FTab& MoneyTab = Tabs[0];
 	FTab& FundingTab = Tabs[1];
 	FTab& DistrictTab = Tabs[2];
-	FTab& PoliticsTab = Tabs[3];
+	FTab& PoliticsTab = Tabs[GPoliticsTab];
 	MoneyTab.Name = TEXT("Money");
 	FundingTab.Name = TEXT("Funding");
 	DistrictTab.Name = TEXT("Districts");
@@ -1381,6 +1401,36 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 		DistrictTab.Columns[i % 2].Add(Sec);
 	}
 
+	const bool bChoosing = Sim->IsChoosingPromises();
+	auto PromiseText = [](const FText& Text, const FWindwardPromiseInfo& Info) { return FText::Format(Text, Info.Target).ToString(); };
+	if (bChoosing)
+	{
+		for (int32 i = 0; i < Sim->PromiseTable.Num(); ++i)
+		{
+			const FWindwardPromiseInfo& Info = Sim->PromiseTable[i];
+			const FName Id = Info.Id;
+			const bool bPicked = Sim->GetPromises().ContainsByPredicate([Id](const FWindwardPromise& P) { return P.Id == Id; });
+			FSection Choice{ PromiseText(Info.Title, Info).ToUpper() };
+			Choice.bReasonOnButton = true;
+			Choice.Rows.Add({ PromiseText(Info.Detail, Info), FString(), ColText });
+			if (bPicked)
+			{
+				Choice.Actions.Add({ TEXT("Promised. Click to take back"), [Sim, Id]() { Sim->DropPromise(Id); }, true });
+			}
+			else
+			{
+				FText Why;
+				const bool bCan = Sim->CanPickPromise(Id, Why);
+				Choice.Actions.Add({ bCan ? FString(TEXT("Promise this")) : Why.ToString(), [Sim, Id]() { Sim->PickPromise(Id); }, false, Why.ToString() });
+			}
+			PoliticsTab.Columns[i % 2].Add(Choice);
+		}
+		FSection Start{ FString::Printf(TEXT("YOUR PROMISES: %d OF %d"), Sim->GetPromises().Num(), Sim->MaxPromises) };
+		Start.Rows.Add({ TEXT("At the election, on every vote"), FString::Printf(TEXT("Kept %+.0f, broken %+.0f"), Sim->KeptPromisePoints, -Sim->BrokenPromisePoints), ColText });
+		Start.Actions.Add({ Sim->GetPromises().Num() > 0 ? TEXT("Start") : TEXT("Start without promises"), [this, Sim]() { Sim->StartTerm(); bShowTownHallPanel = false; }, true });
+		PoliticsTab.Columns[0].Add(Start);
+	}
+
 	FSection Vote{ TEXT("IF THE ELECTION WERE TODAY") };
 	const float Approval = Sim->GetApproval();
 	Vote.Rows.Add({ TEXT("Approval"), FString::Printf(TEXT("%.1f of %.0f needed"), Approval, Sim->ReelectedAtApproval), Grade(Approval, Sim->ReelectedAtApproval) });
@@ -1394,7 +1444,24 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	{
 		Vote.Rows.Add({ TEXT("Climate emergency"), TEXT("Winning is no longer possible"), ColBad });
 	}
-	PoliticsTab.Columns[0].Add(Vote);
+	FSection Pledges{ TEXT("YOUR PROMISES"), TEXT("None made") };
+	for (const FWindwardPromise& P : Sim->GetPromises())
+	{
+		if (const FWindwardPromiseInfo* Info = Sim->FindPromiseInfo(P.Id))
+		{
+			const bool bKept = P.State == EWindwardPromiseState::Kept, bBroken = P.State == EWindwardPromiseState::Broken;
+			Pledges.Rows.Add({ PromiseText(Info->Title, *Info), bKept ? TEXT("Kept") : bBroken ? TEXT("Broken") : TEXT("Open"), bKept ? ColGood : bBroken ? ColBad : ColWarn });
+			const float Points = Sim->GetPromisePoints(P);
+			const FString Progress = bKept || bBroken ? FString() : Sim->GetPromiseProgress(P.Id).ToString();
+			Pledges.Rows.Add({ TEXT("   ") + PromiseText(Info->Detail, *Info), FString::Printf(TEXT("%s%s%+.0f"), *Progress, Progress.IsEmpty() ? TEXT("") : TEXT(", "), Points),
+				Points > 0.0f ? ColGood : ColBad, ColMuted });
+		}
+	}
+	if (!bChoosing)
+	{
+		PoliticsTab.Columns[0].Add(Vote);
+		PoliticsTab.Columns[1].Add(Pledges);
+	}
 
 	FSection Against{ FString::Printf(TEXT("OPPOSITION: %s"), *Sim->OppositionName.ToString().ToUpper()) };
 	const float Opposition = Sim->GetOppositionStrength();
@@ -1415,7 +1482,10 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	{
 		Against.Rows.Add({ TEXT("   Nothing feeds it"), FString::Printf(TEXT("%+.2f a month"), -Sim->OppositionDecline), ColGood, ColMuted });
 	}
-	PoliticsTab.Columns[1].Add(Against);
+	if (!bChoosing)
+	{
+		PoliticsTab.Columns[0].Add(Against);
+	}
 
 	TownHallTab = FMath::Clamp(TownHallTab, 0, Tabs.Num() - 1);
 	const TArray<FSection>(&Columns)[2] = Tabs[TownHallTab].Columns;
@@ -1424,6 +1494,10 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	auto BlockedLines = [](const FSection& Sec)
 	{
 		TArray<FString> Lines;
+		if (Sec.bReasonOnButton)
+		{
+			return Lines;
+		}
 		bool bAllSame = Sec.Actions.Num() > 0;
 		for (const FAction& Action : Sec.Actions)
 		{
@@ -1462,9 +1536,13 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	const float PX = (Canvas->SizeX - PW) * 0.5f, PY = FMath::Max(80.0f * S, (Canvas->SizeY - PH) * 0.42f);
 	DrawPanel(PX, PY, PW, PH, FLinearColor(PanelColor.R, PanelColor.G, PanelColor.B, 0.95f));
 	DrawLabel(TEXT("TOWN HALL"), PX + Pad, PY + 14.0f * S, ColText, Small, 1.4f * S);
-	DrawLabel(TEXT("x"), PX + PW - 26.0f * S, PY + 12.0f * S, ColMuted, Small, 1.4f * S);
-	AddButton(PX + PW - 40.0f * S, PY + 6.0f * S, 34.0f * S, 34.0f * S, [this]() { bShowTownHallPanel = false; });
-	DrawLabel(Last.Month > 0 ? FString::Printf(TEXT("Last month: %s"), *MonthLabel(Last.Month)) : FString(TEXT("The first month has not finished yet.")),
+	if (!bChoosing)
+	{
+		DrawLabel(TEXT("x"), PX + PW - 26.0f * S, PY + 12.0f * S, ColMuted, Small, 1.4f * S);
+		AddButton(PX + PW - 40.0f * S, PY + 6.0f * S, 34.0f * S, 34.0f * S, [this]() { bShowTownHallPanel = false; });
+	}
+	DrawLabel(bChoosing ? FString(TEXT("Pick your election promises in the Politics tab, then press Start.")) : Last.Month > 0
+		? FString::Printf(TEXT("Last month: %s"), *MonthLabel(Last.Month)) : FString(TEXT("The first month has not finished yet.")),
 		PX + Pad, PY + 44.0f * S, ColMuted, Small, S);
 
 	{

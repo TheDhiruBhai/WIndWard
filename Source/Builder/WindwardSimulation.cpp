@@ -65,6 +65,25 @@ AWindwardSimulation::AWindwardSimulation()
 	AddDistrict(LOCTEXT("IndustrialQuarter", "Industrial Quarter"), FIntPoint(21, 0), FIntPoint(Far, Far), 45.0f, FLinearColor(0.45f, 0.14f, 0.10f));
 	OppositionName = LOCTEXT("OppositionName", "Keep Windward Working");
 
+	auto AddPromise = [this](const TCHAR* Id, EWindwardPromiseRule Rule, const FText& Title, const FText& Detail, float Target = 0.0f) -> FWindwardPromiseInfo&
+	{
+		FWindwardPromiseInfo& P = PromiseTable.AddDefaulted_GetRef();
+		P.Id = Id;
+		P.Rule = Rule;
+		P.Title = Title;
+		P.Detail = Detail;
+		P.Target = Target;
+		return P;
+	};
+	AddPromise(TEXT("NoBlackouts"), EWindwardPromiseRule::NoBlackouts, LOCTEXT("PromBlackouts", "No blackouts"), LOCTEXT("PromBlackoutsD", "Not one month with a blackout"));
+	AddPromise(TEXT("CutBills"), EWindwardPromiseRule::LowBills, LOCTEXT("PromBills", "Cut bills"), LOCTEXT("PromBillsD", "Final year: average bill {0}% of income or less"), 7.0f);
+	FWindwardPromiseInfo& KeepJobs = AddPromise(TEXT("KeepCoalJobs"), EWindwardPromiseRule::KeepCoalJobs, LOCTEXT("PromJobs", "Keep coal jobs until year 4"), LOCTEXT("PromJobsD", "The plant keeps {0} jobs for the first 3 years"), 80.0f);
+	KeepJobs.BeforeMonth = 37;
+	KeepJobs.NotWith = { TEXT("CloseCoal") };
+	AddPromise(TEXT("CleanPower"), EWindwardPromiseRule::CleanPower, LOCTEXT("PromClean", "{0}% clean power"), LOCTEXT("PromCleanD", "Average of the final year"), 50.0f);
+	AddPromise(TEXT("CloseCoal"), EWindwardPromiseRule::CloseCoal, LOCTEXT("PromCoal", "Close coal"), LOCTEXT("PromCoalD", "You close the plant, with no climate emergency"));
+	AddPromise(TEXT("ProtectNorthRidge"), EWindwardPromiseRule::ProtectDistrict, LOCTEXT("PromRidge", "Protect North Ridge"), LOCTEXT("PromRidgeD", "No wind, solar or battery placed there")).District = 0;
+
 #if WITH_EDITORONLY_DATA
 	// The simulation runs the whole city, so World Partition must never stream it out.
 	bIsSpatiallyLoaded = false;
@@ -138,6 +157,7 @@ void AWindwardSimulation::BeginPlay()
 {
 	Super::BeginPlay();
 	StartNewGame();
+	OnGameStarted.Broadcast();
 }
 
 namespace
@@ -234,6 +254,12 @@ void AWindwardSimulation::StartNewGame()
 	}
 	Opposition = 0.0f;
 	Result = FWindwardGameResult();
+	Promises.Reset();
+	bChoosingPromises = false;
+	bTermStarted = false;
+	BlackoutMonthsTotal = 0;
+	BillMonths.Reset();
+	DistrictsWithNewPower.Reset();
 	bRetrainingOpen = false;
 	Retrained = 0;
 	MonthDemandKWh = 0.0f;
@@ -375,7 +401,7 @@ void AWindwardSimulation::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 
-	if (!bPaused && !bGameOver && SecondsPerGameHour > 0.0f)
+	if (!IsPaused() && !bGameOver && SecondsPerGameHour > 0.0f)
 	{
 		HourAccumulator += DeltaTime * Speed / SecondsPerGameHour;
 		int32 Steps = 0;
@@ -616,6 +642,12 @@ int32 AWindwardSimulation::PlaceBuilding(UWindwardBuildingData* Data, FIntPoint 
 	bNetworkDirty = true;
 	bEnvironmentDirty = true;
 	bRoadGridDirty = true;
+
+	if (bStartingTownPlaced && (Data->Role == EWindwardRole::Wind || Data->Role == EWindwardRole::Solar || Data->Role == EWindwardRole::Battery))
+	{
+		DistrictsWithNewPower.Add(GetDistrictAt(Origin));
+		UpdatePromises(false);
+	}
 
 	if (bPlayerBuilt && ForOwner == EWindwardOwner::Community)
 	{
@@ -1333,13 +1365,18 @@ void AWindwardSimulation::StepOpposition()
 
 TArray<FWindwardDistrictVote> AWindwardSimulation::GetVotes() const
 {
+	float PromisePoints = 0.0f;
+	for (const FWindwardPromise& P : Promises)
+	{
+		PromisePoints += GetPromisePoints(P);
+	}
 	TArray<FWindwardDistrictVote> Votes;
 	for (int32 i = 0; i < DistrictStates.Num(); ++i)
 	{
 		const FWindwardDistrict& D = DistrictStates[i];
 		FWindwardDistrictVote& V = Votes.AddDefaulted_GetRef();
 		V.Name = Districts[i].Name;
-		V.Vote = FMath::Clamp(D.Support - Opposition, 0.0f, 100.0f);
+		V.Vote = FMath::Clamp(D.Support + PromisePoints - Opposition, 0.0f, 100.0f);
 		V.People = D.People;
 		V.Concern = D.People > 0 ? D.MonthConcern : LOCTEXT("ConcernEmpty", "Nobody lives here");
 	}
@@ -1358,8 +1395,194 @@ float AWindwardSimulation::GetApproval() const
 	return People > 0 ? Sum / People : 0.0f;
 }
 
+bool AWindwardSimulation::BeginPromiseChoice()
+{
+	bChoosingPromises = !bTermStarted && !bGameOver && TotalHours == StartHour;
+	return bChoosingPromises;
+}
+
+const FWindwardPromiseInfo* AWindwardSimulation::FindPromiseInfo(FName Id) const
+{
+	return PromiseTable.FindByPredicate([Id](const FWindwardPromiseInfo& P) { return P.Id == Id; });
+}
+
+bool AWindwardSimulation::CanPickPromise(FName Id, FText& OutReason) const
+{
+	const FWindwardPromiseInfo* Info = FindPromiseInfo(Id);
+	if (!Info)
+	{
+		OutReason = LOCTEXT("PromiseNone", "No such promise.");
+		return false;
+	}
+	if (!bChoosingPromises)
+	{
+		OutReason = LOCTEXT("PromiseLate", "Only at the start of a game.");
+		return false;
+	}
+	for (const FWindwardPromise& P : Promises)
+	{
+		if (P.Id == Id)
+		{
+			OutReason = LOCTEXT("PromisePicked", "Already picked.");
+			return false;
+		}
+		const FWindwardPromiseInfo* Other = FindPromiseInfo(P.Id);
+		if (Info->NotWith.Contains(P.Id) || (Other && Other->NotWith.Contains(Id)))
+		{
+			OutReason = FText::Format(LOCTEXT("PromiseClash", "Not together with {0}."), Other ? FText::Format(Other->Title, Other->Target) : FText::FromName(P.Id));
+			return false;
+		}
+	}
+	if (Promises.Num() >= MaxPromises)
+	{
+		OutReason = FText::Format(LOCTEXT("PromiseMax", "No more than {0} promises."), MaxPromises);
+		return false;
+	}
+	OutReason = FText::GetEmpty();
+	return true;
+}
+
+bool AWindwardSimulation::PickPromise(FName Id)
+{
+	FText Reason;
+	if (!CanPickPromise(Id, Reason))
+	{
+		UE_LOG(LogTemp, Display, TEXT("Windward promises | %s not picked: %s"), *Id.ToString(), *Reason.ToString());
+		return false;
+	}
+	Promises.AddDefaulted_GetRef().Id = Id;
+	return true;
+}
+
+void AWindwardSimulation::DropPromise(FName Id)
+{
+	if (bChoosingPromises)
+	{
+		Promises.RemoveAll([Id](const FWindwardPromise& P) { return P.Id == Id; });
+	}
+}
+
+void AWindwardSimulation::StartTerm()
+{
+	if (bTermStarted)
+	{
+		return;
+	}
+	bChoosingPromises = false;
+	bTermStarted = true;
+	FString Picked;
+	for (const FWindwardPromise& P : Promises)
+	{
+		Picked += TEXT(" ") + P.Id.ToString();
+	}
+	UE_LOG(LogTemp, Display, TEXT("Windward promises | term starts with%s"), Picked.IsEmpty() ? TEXT(" none") : *Picked);
+}
+
+float AWindwardSimulation::AverageBillOverYear() const
+{
+	float Sum = 0.0f;
+	int32 Months = 0;
+	for (float Bill : BillMonths)
+	{
+		Sum += Bill >= 0.0f ? Bill : 0.0f;
+		Months += Bill >= 0.0f ? 1 : 0;
+	}
+	return Months > 0 ? Sum / Months : -1.0f;
+}
+
+int32 AWindwardSimulation::CoalJobsNow(const FWindwardBuilding& B) const
+{
+	return !B.IsCoalRunning() ? 0 : B.CoalStage == EWindwardCoalStage::BackupOnly ? FMath::Min(CoalBackupJobs, B.Data->Jobs) : B.Data->Jobs;
+}
+
+EWindwardPromiseState AWindwardSimulation::JudgePromise(const FWindwardPromiseInfo& Info, bool bAtElection) const
+{
+	const EWindwardPromiseState KeptSoFar = bAtElection ? EWindwardPromiseState::Kept : EWindwardPromiseState::Open;
+	const EWindwardPromiseState NotYet = bAtElection ? EWindwardPromiseState::Broken : EWindwardPromiseState::Open;
+	switch (Info.Rule)
+	{
+	case EWindwardPromiseRule::NoBlackouts:
+		return BlackoutMonthsTotal > 0 ? EWindwardPromiseState::Broken : KeptSoFar;
+	case EWindwardPromiseRule::LowBills:
+	{
+		const float Bill = AverageBillOverYear();
+		return Bill >= 0.0f && Bill <= Info.Target ? KeptSoFar : NotYet;
+	}
+	case EWindwardPromiseRule::KeepCoalJobs:
+	{
+		if (CurrentLedger.Month >= Info.BeforeMonth)
+		{
+			return EWindwardPromiseState::Kept;
+		}
+		int32 CoalJobs = 0;
+		for (const FWindwardBuilding& B : Buildings)
+		{
+			CoalJobs += B.Data->Role == EWindwardRole::CoalPlant ? CoalJobsNow(B) : 0;
+		}
+		return CoalJobs < Info.Target ? EWindwardPromiseState::Broken : KeptSoFar;
+	}
+	case EWindwardPromiseRule::CleanPower:
+		return AverageCleanPercent(12) >= Info.Target ? KeptSoFar : NotYet;
+	case EWindwardPromiseRule::CloseCoal:
+		if (bClimateEmergency || Buildings.ContainsByPredicate([](const FWindwardBuilding& B) { return B.bForcedClosed; }))
+		{
+			return EWindwardPromiseState::Broken;
+		}
+		return IsCoalClosedByTown() ? EWindwardPromiseState::Kept : NotYet;
+	case EWindwardPromiseRule::ProtectDistrict:
+		return DistrictsWithNewPower.Contains(Info.District) ? EWindwardPromiseState::Broken : KeptSoFar;
+	default:
+		return NotYet;
+	}
+}
+
+void AWindwardSimulation::UpdatePromises(bool bAtElection)
+{
+	if (bGameOver)
+	{
+		return;
+	}
+	for (FWindwardPromise& P : Promises)
+	{
+		const FWindwardPromiseInfo* Info = FindPromiseInfo(P.Id);
+		if (!Info || P.State == EWindwardPromiseState::Broken)
+		{
+			continue;
+		}
+		const EWindwardPromiseState NewState = JudgePromise(*Info, bAtElection);
+		if (NewState != P.State)
+		{
+			P.State = NewState;
+			Say(NewState == EWindwardPromiseState::Broken ? TEXT("Promise broken") : TEXT("Promise kept"), *FText::Format(Info->Title, Info->Target).ToString(), NAME_None);
+		}
+	}
+}
+
+float AWindwardSimulation::GetPromisePoints(const FWindwardPromise& Promise) const
+{
+	const FWindwardPromiseInfo* Info = FindPromiseInfo(Promise.Id);
+	const EWindwardPromiseState Today = Promise.State == EWindwardPromiseState::Open && Info ? JudgePromise(*Info, true) : Promise.State;
+	return Today == EWindwardPromiseState::Kept ? KeptPromisePoints : -BrokenPromisePoints;
+}
+
+FText AWindwardSimulation::GetPromiseProgress(FName Id) const
+{
+	const FWindwardPromiseInfo* Info = FindPromiseInfo(Id);
+	if (Info && Info->Rule == EWindwardPromiseRule::LowBills && AverageBillOverYear() >= 0.0f)
+	{
+		return FText::FromString(FString::Printf(TEXT("now %.1f%%"), AverageBillOverYear()));
+	}
+	if (Info && Info->Rule == EWindwardPromiseRule::CleanPower)
+	{
+		// Rounded down, so it never shows the goal before it is reached.
+		return FText::FromString(FString::Printf(TEXT("now %d%%"), FMath::FloorToInt(AverageCleanPercent(12))));
+	}
+	return FText::GetEmpty();
+}
+
 void AWindwardSimulation::HoldElection()
 {
+	UpdatePromises(true);
 	Result.bElectionHeld = true;
 	Result.Votes = GetVotes();
 	Result.Approval = GetApproval();
@@ -1702,6 +1925,7 @@ void AWindwardSimulation::StepHour()
 	UpdateConstruction();
 	RefreshMetrics();
 	CheckCarbonBudget();
+	UpdatePromises(false);
 	CheckMilestones();
 	OnHourPassed.Broadcast(Metrics);
 
@@ -1723,6 +1947,7 @@ void AWindwardSimulation::StepMonth()
 	}
 	LastMonthCO2Rate = MonthCoalCO2 * 12.0f;
 	BlackoutMonths.Add(MonthBlackoutHours > 0);
+	BlackoutMonthsTotal += MonthBlackoutHours > 0 ? 1 : 0;
 	if (BlackoutMonths.Num() > 12)
 	{
 		BlackoutMonths.RemoveAt(0);
@@ -1827,6 +2052,7 @@ void AWindwardSimulation::StepMonth()
 	CloseEnergyBills();
 	StepDistricts();
 	StepOpposition();
+	UpdatePromises(false);
 
 	// ----- Month report -----
 	LastMonthReport.Month = static_cast<int32>(EndedMonthHour / HoursPerMonth()) + 1;
@@ -1968,6 +2194,11 @@ void AWindwardSimulation::CloseEnergyBills()
 	}
 	Metrics.EnergyPoorPercent = Households > 0 ? 100.0f * Poor / Households : 0.0f;
 	Metrics.AverageBillPercent = Households > 0 ? PercentSum / Households : 0.0f;
+	BillMonths.Add(Households > 0 ? Metrics.AverageBillPercent : -1.0f);
+	if (BillMonths.Num() > 12)
+	{
+		BillMonths.RemoveAt(0);
+	}
 }
 
 void AWindwardSimulation::RebuildNetworks()
@@ -2221,7 +2452,7 @@ void AWindwardSimulation::RecalculateEnvironment()
 		}
 		else if (D->Role == EWindwardRole::CoalPlant)
 		{
-			Jobs.Fossil += !B.IsCoalRunning() ? 0 : B.CoalStage == EWindwardCoalStage::BackupOnly ? FMath::Min(CoalBackupJobs, D->Jobs) : D->Jobs;
+			Jobs.Fossil += CoalJobsNow(B);
 			Jobs.CleanOperations += B.CoalStage == EWindwardCoalStage::Repurposed ? RepurposeJobs : 0;
 		}
 		else if (D->Role == EWindwardRole::Service)
@@ -3878,7 +4109,7 @@ void AWindwardSimulation::ShowDebugText() const
 
 	const TArray<FString> Lines = {
 		FString::Printf(TEXT("WINDWARD  %02d/%d  %02d:00  %s wind toward %.0f deg (smoke drifts %.0f deg, push %.1f)  %s  x%.0f%s"), M.Month, M.Year, M.Hour, WindNames[static_cast<int32>(M.Wind)],
-			M.WindTowardDegrees, M.SmokeDriftDegrees, M.SmokePush, M.bDaylight ? TEXT("day") : TEXT("night"), Speed, bPaused ? TEXT(" PAUSED") : TEXT("")),
+			M.WindTowardDegrees, M.SmokeDriftDegrees, M.SmokePush, M.bDaylight ? TEXT("day") : TEXT("night"), Speed, IsPaused() ? TEXT(" PAUSED") : TEXT("")),
 		FString::Printf(TEXT("Goal 7  Clean Power %.0f%% (target %.0f%%)  blackout months %d  [%d/3]"), M.CleanPowerPercent, CleanPowerTarget, M.BlackoutMonthsInLastYear, G7),
 		FString::Printf(TEXT("Goal 9  Jobs %.0f%% (%d of %d workers, target %.0f%%)  [%d/3]"), M.JobsPercent, M.Employed, M.Workers, JobsTarget, G9),
 		FString::Printf(TEXT("Goal 11 Happiness %.0f (target %.0f)  market %s  people %d  [%d/3]"), M.Happiness, HappinessTarget, MarketNames[static_cast<int32>(M.Market)], M.Population, G11),
@@ -3940,7 +4171,7 @@ void AWindwardSimulation::UpdateSmoke(float DeltaTime)
 	const FVector WindVel = FVector(FMath::Cos(WindRad), FMath::Sin(WindRad), 0.0f) * WindSpeed * Tile;
 
 	// Emit. The coal plant smokes in proportion to how much power coal gives right now.
-	if (bChimneySmoke && !bPaused)
+	if (bChimneySmoke && !IsPaused())
 	{
 		const float CoalMaxKW = [&]()
 		{
@@ -4342,13 +4573,13 @@ void AWindwardSimulation::ResetToStartingTown()
 
 void AWindwardSimulation::UpdateTurbineSpin()
 {
-	const int32 WindNow = static_cast<int32>(TodayWind) + (bPaused ? 10 : 0);
+	const int32 WindNow = static_cast<int32>(TodayWind) + (IsPaused() ? 10 : 0);
 	if (!bTurbinesFollowWind || WindNow == LastSpinWind)
 	{
 		return;
 	}
 	LastSpinWind = WindNow;
-	const float Factor = bPaused ? 0.0f : TodayWind == EWindwardWind::Calm ? 0.3f : TodayWind == EWindwardWind::Medium ? 1.0f : 1.9f;
+	const float Factor = IsPaused() ? 0.0f : TodayWind == EWindwardWind::Calm ? 0.3f : TodayWind == EWindwardWind::Medium ? 1.0f : 1.9f;
 	for (const FWindwardBuilding& B : Buildings)
 	{
 		AActor* Visual = B.Visual.Get();

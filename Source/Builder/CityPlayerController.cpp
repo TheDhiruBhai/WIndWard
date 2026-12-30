@@ -93,7 +93,7 @@ void ACityPlayerController::SetupInputComponent()
 	InputComponent->BindKey(EKeys::O, IE_Pressed, this, &ACityPlayerController::CycleOverlay);
 	InputComponent->BindKey(EKeys::G, IE_Pressed, this, &ACityPlayerController::ToggleGoalsPanel);
 	InputComponent->BindKey(EKeys::M, IE_Pressed, this, &ACityPlayerController::ToggleTownHallPanel);
-	InputComponent->BindKey(EKeys::F9, IE_Pressed, this, &ACityPlayerController::ResetDemoTown);
+	InputComponent->BindKey(EKeys::F9, IE_Pressed, this, &ACityPlayerController::WindwardNewGame);
 	InputComponent->BindKey(EKeys::F10, IE_Pressed, this, &ACityPlayerController::DemoCleanEnergy);
 }
 
@@ -862,6 +862,7 @@ void ACityPlayerController::WindwardSkip(int32 Months)
 {
 	if (Simulation)
 	{
+		SkipPromiseChoice();
 		Simulation->AdvanceHours(FMath::Clamp(Months, 1, 60) * Simulation->DaysPerMonth * 24);
 		ShowMessage(FString::Printf(TEXT("Skipped %d month%s."), Months, Months == 1 ? TEXT("") : TEXT("s")), FColor::White);
 	}
@@ -911,7 +912,62 @@ void ACityPlayerController::ToggleGameUI()
 	}
 }
 
+void ACityPlayerController::WindwardNewGame()
+{
+	ResetTown();
+	if (AWindwardHUD* Hud = Cast<AWindwardHUD>(GetHUD()))
+	{
+		Hud->OpenPromiseChoice();
+	}
+}
+
 void ACityPlayerController::ResetDemoTown()
+{
+	ResetTown();
+	SkipPromiseChoice();
+}
+
+void ACityPlayerController::WindwardPromises(const FString& Ids)
+{
+	TArray<FString> Parts;
+	Ids.ParseIntoArray(Parts, TEXT("+"));
+	TArray<FName> Names;
+	for (const FString& Part : Parts)
+	{
+		Names.Add(FName(*Part));
+	}
+	ResetTown();
+	StartTermWith(Names);
+}
+
+void ACityPlayerController::StartTermWith(const TArray<FName>& Ids)
+{
+	if (Simulation)
+	{
+		Simulation->BeginPromiseChoice();
+		for (const FName& Id : Ids)
+		{
+			Simulation->PickPromise(Id);
+		}
+		SkipPromiseChoice();
+	}
+}
+
+void ACityPlayerController::SkipPromiseChoice()
+{
+	if (!Simulation)
+	{
+		return;
+	}
+	AWindwardHUD* Hud = Cast<AWindwardHUD>(GetHUD());
+	if (Hud && Simulation->IsChoosingPromises())
+	{
+		Hud->bShowTownHallPanel = false;
+	}
+	Simulation->StartTerm();
+}
+
+void ACityPlayerController::ResetTown()
 {
 	if (!Simulation)
 	{
@@ -930,6 +986,7 @@ void ACityPlayerController::DemoCleanEnergy()
 	{
 		return;
 	}
+	SkipPromiseChoice();
 	UWindwardBuildingData* WindData = nullptr;
 	UWindwardBuildingData* SolarData = nullptr;
 	for (UWindwardBuildingData* Data : BuildMenu)
@@ -1105,6 +1162,7 @@ void ACityPlayerController::WindwardTestTown()
 		UE_LOG(LogTemp, Warning, TEXT("WindwardTestTown: no WindwardSimulation in the level."));
 		return;
 	}
+	SkipPromiseChoice();
 
 	// A road north from the town's x = 13 street, with a power line, and zones on both sides.
 	TArray<FIntPoint> Road, HomesArea, IndustryArea;
@@ -1175,6 +1233,8 @@ namespace
 		EWindwardOwner Owner = EWindwardOwner::Town;
 		bool bRetry = false;
 		EWindwardCoalStage CoalStage = EWindwardCoalStage::Open;
+		/** PlaceAwayFromHomes: not in a district that a promise in the table can protect. */
+		bool bKeepOffProtected = false;
 	};
 
 	struct FEconPlan
@@ -1183,6 +1243,8 @@ namespace
 		TArray<FEconStep> Steps;
 		/** Coins at the start of this plan. 0 = the simulation's own StartingMoney. */
 		int32 StartingMoney = 0;
+		/** Election promises, by their Id in the promise table. */
+		TArray<FName> Promises;
 	};
 
 	/** The plans WindwardEconTest can run. Add a plan or a step here. */
@@ -1197,6 +1259,21 @@ namespace
 		const FEconStep Campaigns{ .Month = 3, .Action = EEconAction::RunCampaigns };
 		const FEconStep Grant{ .Month = 6, .Action = EEconAction::ApplyForGrant, .Promise = EWindwardGrantPromise::CleanPower };
 		auto Coal = [](int32 Month, EWindwardCoalStage Stage) { return FEconStep{ .Month = Month, .Action = EEconAction::SetCoalStage, .bRetry = true, .CoalStage = Stage }; };
+		auto CloseCoalSteps = [&](bool bKeepOffProtected)
+		{
+			return TArray<FEconStep>{
+				{ .Month = 3, .Action = EEconAction::TakeLoan, .Amount = 4000, .bRetry = true },
+				{ .Month = 3, .Action = EEconAction::PlaceAwayFromHomes, .Building = TEXT("DA_CommunityWind"), .bRetry = true, .bKeepOffProtected = bKeepOffProtected },
+				Campaigns,
+				{ .Month = 6, .Action = EEconAction::ApplyForGrant, .Promise = EWindwardGrantPromise::CoalClosed, .bRetry = true },
+				{ .Month = 8, .Action = EEconAction::PlaceAwayFromHomes, .Building = TEXT("DA_Battery"), .bRetry = true, .bKeepOffProtected = bKeepOffProtected },
+				Coal(8, EWindwardCoalStage::Announced),
+				{ .Month = 9, .Action = EEconAction::OpenRetraining, .bRetry = true },
+				Coal(14, EWindwardCoalStage::BackupOnly),
+				Coal(20, EWindwardCoalStage::Closed),
+				Coal(21, EWindwardCoalStage::Repurposed),
+			};
+		};
 		static const TArray<FEconPlan> Plans = {
 			{ TEXT("Nothing"), {} },
 			{ TEXT("WindTest"), {
@@ -1213,18 +1290,8 @@ namespace
 			{ TEXT("GrantKept"), { Borrow, Turbine, Campaigns, Grant } },
 			{ TEXT("DevTurbine"), { DevTurbine } },
 			{ TEXT("SharesTurbine"), { BorrowForShares, SharesTurbine } },
-			{ TEXT("CloseCoal"), {
-				{ .Month = 3, .Action = EEconAction::TakeLoan, .Amount = 4000, .bRetry = true },
-				{ .Month = 3, .Action = EEconAction::PlaceAwayFromHomes, .Building = TEXT("DA_CommunityWind"), .bRetry = true },
-				Campaigns,
-				{ .Month = 6, .Action = EEconAction::ApplyForGrant, .Promise = EWindwardGrantPromise::CoalClosed, .bRetry = true },
-				{ .Month = 8, .Action = EEconAction::PlaceAwayFromHomes, .Building = TEXT("DA_Battery"), .bRetry = true },
-				Coal(8, EWindwardCoalStage::Announced),
-				{ .Month = 9, .Action = EEconAction::OpenRetraining, .bRetry = true },
-				Coal(14, EWindwardCoalStage::BackupOnly),
-				Coal(20, EWindwardCoalStage::Closed),
-				Coal(21, EWindwardCoalStage::Repurposed),
-			} },
+			{ TEXT("CloseCoal"), CloseCoalSteps(false) },
+			{ TEXT("CloseCoalPromises"), CloseCoalSteps(true), 0, { TEXT("CloseCoal"), TEXT("CleanPower"), TEXT("ProtectNorthRidge") } },
 		};
 		return Plans;
 	}
@@ -1246,6 +1313,14 @@ namespace
 			}
 		}
 		return false;
+	}
+
+	bool IsInProtectableDistrict(const AWindwardSimulation& Sim, const FIntPoint& Origin)
+	{
+		return Sim.PromiseTable.ContainsByPredicate([District = Sim.GetDistrictAt(Origin)](const FWindwardPromiseInfo& P)
+		{
+			return P.Rule == EWindwardPromiseRule::ProtectDistrict && P.District == District;
+		});
 	}
 
 	/** Does the step in this month. False if it did not work; the log says why. */
@@ -1327,7 +1402,8 @@ namespace
 				for (int32 X = 0; X < GridSize.X && Spot.X == INDEX_NONE; ++X)
 				{
 					const FIntPoint Cell(X, Y);
-					if (Sim.CanPlaceBuilding(Data, Cell, false, Reason, true, Step.Owner) && !IsHomeWithin(Sim, Cell, Data->Footprint, Data->NoiseRadius))
+					if (Sim.CanPlaceBuilding(Data, Cell, false, Reason, true, Step.Owner) && !IsHomeWithin(Sim, Cell, Data->Footprint, Data->NoiseRadius)
+						&& !(Step.bKeepOffProtected && IsInProtectableDistrict(Sim, Cell)))
 					{
 						Spot = Cell;
 					}
@@ -1389,8 +1465,9 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed)
 	{
 		Simulation->StartingMoney = Found->StartingMoney;
 	}
-	ResetDemoTown();
+	ResetTown();
 	Simulation->StartingMoney = NormalStartingMoney;
+	StartTermWith(Found->Promises);
 
 	const FIntPoint GridSize(GridManager->GridSizeX, GridManager->GridSizeY);
 	FString Csv = TEXT("Month,Wind,Money,Net,CleanPercent,CO2Total,DemandMWh,CoalMWh,CleanMWh,Happiness,Workers,Employed,People,BlackoutHours,SoldMWh,LoanOwed,EnergyPoorPercent,AverageBillPercent,JobsFossil,JobsIndustry,JobsConstruction,JobsCleanOps,JobsServices,Retrained,Support,Awareness,Approval,Opposition\n");

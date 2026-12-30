@@ -85,6 +85,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Windward|UI")
 	void ToggleTownHallPanel();
 
+	/** Opens the Politics tab with the promise choices. The clock waits until the player presses Start. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|UI")
+	void OpenPromiseChoice();
+
 	/** Text that floats up from a point in the world and fades (placement feedback: cost, kW, people). */
 	UFUNCTION(BlueprintCallable, Category = "Windward|UI")
 	void AddWorldText(FVector WorldLocation, const FString& Text, FLinearColor Color);

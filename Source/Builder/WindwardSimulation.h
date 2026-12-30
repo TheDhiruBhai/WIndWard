@@ -503,6 +503,64 @@ struct FWindwardDistrict
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Districts") FText MonthConcern;
 };
 
+/** How an election promise is checked. */
+UENUM(BlueprintType)
+enum class EWindwardPromiseRule : uint8
+{
+	/** Broken by the first month with a blackout. */
+	NoBlackouts,
+	/** The average energy bill of the last 12 months is Target % of income or less. */
+	LowBills,
+	/** Broken if the coal plant offers fewer than Target jobs before BeforeMonth. */
+	KeepCoalJobs,
+	/** At least Target % clean power over the last 12 months. */
+	CleanPower,
+	/** The player closes the coal plant. A forced closure or a climate emergency breaks it. */
+	CloseCoal,
+	/** Broken by any wind, solar or battery building placed in District. */
+	ProtectDistrict
+};
+
+UENUM(BlueprintType)
+enum class EWindwardPromiseState : uint8
+{
+	Open,
+	Kept,
+	Broken
+};
+
+/** One row of the promise table. */
+USTRUCT(BlueprintType)
+struct FWindwardPromiseInfo
+{
+	GENERATED_BODY()
+
+	/** Fixed name for code and test plans. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") FName Id;
+	/** Shown to the player. {0} is replaced by Target. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") FText Title;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") FText Detail;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") EWindwardPromiseRule Rule = EWindwardPromiseRule::NoBlackouts;
+	/** Percent or jobs, see Rule. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") float Target = 0.0f;
+	/** KeepCoalJobs: kept once this month starts (1 = the first month of the game). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") int32 BeforeMonth = 0;
+	/** ProtectDistrict: index in Districts. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") int32 District = 0;
+	/** Ids of promises that can't be picked together with this one. Naming it on one side is enough. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") TArray<FName> NotWith;
+};
+
+/** A promise the player made. */
+USTRUCT(BlueprintType)
+struct FWindwardPromise
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") FName Id;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") EWindwardPromiseState State = EWindwardPromiseState::Open;
+};
+
 /** How one district votes. */
 USTRUCT(BlueprintType)
 struct FWindwardDistrictVote
@@ -510,7 +568,7 @@ struct FWindwardDistrictVote
 	GENERATED_BODY()
 
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") FText Name;
-	/** Support plus promises minus opposition (0-100). */
+	/** Support plus promise points minus opposition (0-100). */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") float Vote = 0.0f;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") int32 People = 0;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") FText Concern;
@@ -624,6 +682,10 @@ public:
 	/** Parts of town with their own Support and Awareness. A cell belongs to the first one in the list that contains it. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Districts")
 	TArray<FWindwardDistrictArea> Districts;
+
+	/** Promises the player can make at the start of a game. Add a row to add a promise. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Politics")
+	TArray<FWindwardPromiseInfo> PromiseTable;
 
 	// ================= World size and terrain =================
 	/**
@@ -1014,6 +1076,17 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics", meta = (ClampMin = "0", ClampMax = "100"))
 	float FinalYearCleanTarget = 90.0f;
 
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics", meta = (ClampMin = "0"))
+	int32 MaxPromises = 3;
+
+	/** Added to every vote for each kept promise... */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics", meta = (ClampMin = "0"))
+	float KeptPromisePoints = 5.0f;
+
+	/** ...and taken off for each broken one. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics", meta = (ClampMin = "0"))
+	float BrokenPromisePoints = 8.0f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics")
 	FText OppositionName;
 
@@ -1320,12 +1393,16 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "Windward|Events")
 	FWindwardGameResetEvent OnGameReset;
 
+	/** The level has started its first game. Resets fire OnGameReset instead. */
+	UPROPERTY(BlueprintAssignable, Category = "Windward|Events")
+	FWindwardGameResetEvent OnGameStarted;
+
 	// ================= Time =================
 	UFUNCTION(BlueprintCallable, Category = "Windward|Time")
 	void SetPaused(bool bInPaused) { bPaused = bInPaused; }
 
 	UFUNCTION(BlueprintPure, Category = "Windward|Time")
-	bool IsPaused() const { return bPaused; }
+	bool IsPaused() const { return bPaused || bChoosingPromises; }
 
 	/** 1, 2, 4 or 8. */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Time")
@@ -1484,6 +1561,42 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "Windward|Politics")
 	float GetOppositionStrength() const { return Opposition; }
+
+	/** Opens the promise choice, which holds the clock until StartTerm(). Only before the first hour of a game has passed. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Politics")
+	bool BeginPromiseChoice();
+
+	UFUNCTION(BlueprintPure, Category = "Windward|Politics")
+	bool IsChoosingPromises() const { return bChoosingPromises; }
+
+	/** False if this promise can't be picked now; OutReason says why. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Politics")
+	bool CanPickPromise(FName Id, FText& OutReason) const;
+
+	UFUNCTION(BlueprintCallable, Category = "Windward|Politics")
+	bool PickPromise(FName Id);
+
+	/** Takes a pick back. Only while choosing. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Politics")
+	void DropPromise(FName Id);
+
+	/** Ends the choice, with or without promises. After this they are fixed until the next game. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Politics")
+	void StartTerm();
+
+	/** The promises the player made. */
+	const TArray<FWindwardPromise>& GetPromises() const { return Promises; }
+
+	/** Row of the promise table, or null. */
+	const FWindwardPromiseInfo* FindPromiseInfo(FName Id) const;
+
+	/** What this promise would add to every vote if the election were today. Below 0 if it would count as broken. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Politics")
+	float GetPromisePoints(const FWindwardPromise& Promise) const;
+
+	/** The figure a promise is checked against, e.g. "now 38%". Empty if it has none. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Politics")
+	FText GetPromiseProgress(FName Id) const;
 
 	/** Everything that can feed the opposition, and whether it does now. */
 	UFUNCTION(BlueprintPure, Category = "Windward|Politics")
@@ -1699,6 +1812,14 @@ private:
 	void CheckGameEnd();
 	/** Starts the opposition's campaign and makes it stronger or weaker. Called once a month, after the bills. */
 	void StepOpposition();
+	/** State of a promise now. bAtElection also decides the ones that stay open until the election. */
+	EWindwardPromiseState JudgePromise(const FWindwardPromiseInfo& Info, bool bAtElection) const;
+	/** Called every hour and month. A broken promise stays broken. */
+	void UpdatePromises(bool bAtElection);
+	/** Average bill (% of income) over the last 12 months that had homes. -1 if there were none. */
+	float AverageBillOverYear() const;
+	/** Jobs at this coal plant now: fewer on backup, none once it is closed. */
+	int32 CoalJobsNow(const FWindwardBuilding& B) const;
 	/** Fills in Result. The reason names the districts that were lost. */
 	void HoldElection();
 	/** Warns near the end of the carbon budget and closes coal for good when it runs out. */
@@ -1937,6 +2058,19 @@ private:
 	float Opposition = 0.0f;
 	UPROPERTY()
 	FWindwardGameResult Result;
+	UPROPERTY()
+	TArray<FWindwardPromise> Promises;
+	UPROPERTY()
+	bool bChoosingPromises = false;
+	/** No more promises in this game. */
+	UPROPERTY()
+	bool bTermStarted = false;
+	/** Months with a blackout since the start of the game. */
+	int32 BlackoutMonthsTotal = 0;
+	/** AverageBillPercent of the last 12 months, oldest first. -1 for a month without homes. */
+	TArray<float> BillMonths;
+	/** Districts where wind, solar or a battery was placed, also if it is gone again. */
+	TSet<int32> DistrictsWithNewPower;
 
 	UPROPERTY()
 	bool bRetrainingOpen = false;
