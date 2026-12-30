@@ -60,6 +60,7 @@ AWindwardSimulation::AWindwardSimulation()
 	AddDistrict(LOCTEXT("HarbourOldTown", "Harbour Old Town"), FIntPoint(14, 0), FIntPoint(20, Far), 50.0f, FLinearColor(0.08f, 0.28f, 0.50f));
 	AddDistrict(LOCTEXT("IndustrialQuarter", "Industrial Quarter"), FIntPoint(21, 0), FIntPoint(Far, Far), 45.0f, FLinearColor(0.45f, 0.14f, 0.10f));
 	OppositionName = LOCTEXT("OppositionName", "Keep Windward Working");
+	GreenTideName = LOCTEXT("GreenTideName", "Green Tide");
 	RiversideName = LOCTEXT("Riverside", "Riverside");
 
 	auto AddPromise = [this](const TCHAR* Id, EWindwardPromiseRule Rule, const FText& Title, const FText& Detail, float Target = 0.0f) -> FWindwardPromiseInfo&
@@ -388,6 +389,7 @@ void AWindwardSimulation::StartNewGame()
 		D.Awareness = FMath::Clamp(StartAwareness, 0.0f, 100.0f);
 	}
 	Opposition = 0.0f;
+	GreenTide = 0.0f;
 	Result = FWindwardGameResult();
 	Promises.Reset();
 	bChoosingPromises = false;
@@ -1694,39 +1696,69 @@ void AWindwardSimulation::StepDistricts()
 
 // ============================================================ Election and opposition
 
+static FWindwardOppositionCause MakeCause(const FText& Name, bool bActive)
+{
+	FWindwardOppositionCause C;
+	C.Name = Name;
+	C.bActive = bActive;
+	return C;
+}
+
 TArray<FWindwardOppositionCause> AWindwardSimulation::GetOppositionCauses() const
 {
-	auto Cause = [](const FText& Name, bool bActive)
-	{
-		FWindwardOppositionCause C;
-		C.Name = Name;
-		C.bActive = bActive;
-		return C;
-	};
 	return {
-		Cause(LOCTEXT("OppBlackout", "Blackout in the last 12 months"), BlackoutMonths.Contains(true) || MonthBlackoutHours > 0),
-		Cause(FText::Format(LOCTEXT("OppPoor", "Over {0}% of homes energy poor"), FMath::RoundToInt(OppositionEnergyPoorAbovePercent)),
+		MakeCause(LOCTEXT("OppBlackout", "Blackout in the last 12 months"), BlackoutMonths.Contains(true) || MonthBlackoutHours > 0),
+		MakeCause(FText::Format(LOCTEXT("OppPoor", "Over {0}% of homes energy poor"), FMath::RoundToInt(OppositionEnergyPoorAbovePercent)),
 			Metrics.EnergyPoorPercent > OppositionEnergyPoorAbovePercent),
-		Cause(FText::Format(LOCTEXT("OppJobs", "Unemployment above {0}%"), FMath::RoundToInt(OppositionUnemploymentAbovePercent)),
+		MakeCause(FText::Format(LOCTEXT("OppJobs", "Unemployment above {0}%"), FMath::RoundToInt(OppositionUnemploymentAbovePercent)),
 			100.0f - Metrics.JobsPercent > OppositionUnemploymentAbovePercent),
 	};
+}
+
+TArray<FWindwardOppositionCause> AWindwardSimulation::GetGreenTideCauses() const
+{
+	bool bOpen = false, bAnnounced = false, bLate = false;
+	for (const FWindwardBuilding& B : Buildings)
+	{
+		if (B.Data && B.Data->Role == EWindwardRole::CoalPlant && B.IsCoalRunning())
+		{
+			const bool bThisOpen = B.CoalStage == EWindwardCoalStage::Open;
+			bOpen |= bThisOpen;
+			bAnnounced |= !bThisOpen;
+			bLate |= !bThisOpen && CurrentLedger.Month - B.CoalAnnouncedMonth > GreenTideCoalNoticeMonths;
+		}
+	}
+	return {
+		// One cause; the name says which half of it matters now.
+		MakeCause(bAnnounced && !bOpen ? FText::Format(LOCTEXT("TideCoalLate", "Coal open {0} months after announcing"), GreenTideCoalNoticeMonths)
+			: LOCTEXT("TideCoalOpen", "Coal plant open, no closure announced"), bOpen || bLate),
+		MakeCause(LOCTEXT("TideOffer", "Wrenhallow accepted without a check"),
+			AcceptedOffers.Contains(GreenTideOffer) && !CheckedOffers.Contains(GreenTideOffer) && CurrentLedger.Month > GreenTideOfferAfterMonth),
+		MakeCause(FText::Format(LOCTEXT("TideClean", "Under {0}% clean power over a year"), FMath::RoundToInt(GreenTideCleanBelowPercent)),
+			AverageCleanPercent(12) < GreenTideCleanBelowPercent),
+	};
+}
+
+float AWindwardSimulation::NextGroupStrength(const TCHAR* LogName, float Strength, const TArray<FWindwardOppositionCause>& Causes, float Growth, float Decline, float Max) const
+{
+	int32 Active = 0;
+	FString Log;
+	for (const FWindwardOppositionCause& C : Causes)
+	{
+		Active += C.bActive ? 1 : 0;
+		Log += C.bActive ? FString::Printf(TEXT(" | %s"), *C.Name.ToString()) : FString();
+	}
+	const float Next = FMath::Clamp(Strength + (Active > 0 ? Active * Growth : -Decline), 0.0f, Max);
+	UE_LOG(LogTemp, Display, TEXT("Windward %s, month %d | strength %.2f%s"), LogName, CurrentLedger.Month - 1, Next, *Log);
+	return Next;
 }
 
 void AWindwardSimulation::StepOpposition()
 {
 	// The ledger already shows the month that starts now.
-	const int32 EndedMonth = CurrentLedger.Month - 1;
-	if (EndedMonth >= OppositionFromMonth)
+	if (CurrentLedger.Month - 1 >= OppositionFromMonth)
 	{
-		int32 Active = 0;
-		FString Causes;
-		for (const FWindwardOppositionCause& C : GetOppositionCauses())
-		{
-			Active += C.bActive ? 1 : 0;
-			Causes += C.bActive ? FString::Printf(TEXT(" | %s"), *C.Name.ToString()) : FString();
-		}
-		Opposition = FMath::Clamp(Opposition + (Active > 0 ? Active * OppositionGrowth : -OppositionDecline), 0.0f, OppositionMax);
-		UE_LOG(LogTemp, Display, TEXT("Windward opposition, month %d | strength %.2f%s"), EndedMonth, Opposition, *Causes);
+		Opposition = NextGroupStrength(TEXT("opposition"), Opposition, GetOppositionCauses(), OppositionGrowth, OppositionDecline, OppositionMax);
 		if (Opposition > OppositionWarnAbove)
 		{
 			Say(*OppositionName.ToString(), TEXT("More and more people agree with us. This council has forgotten who keeps the island running."), TEXT("OppositionStrong"));
@@ -1735,6 +1767,22 @@ void AWindwardSimulation::StepOpposition()
 	if (CurrentLedger.Month >= OppositionFromMonth)
 	{
 		Say(*OppositionName.ToString(), TEXT("Our campaign starts today. We will count every blackout, every unpaid bill and every lost job until the election."), TEXT("OppositionStarts"));
+	}
+}
+
+void AWindwardSimulation::StepGreenTide()
+{
+	if (CurrentLedger.Month - 1 >= GreenTideFromMonth)
+	{
+		GreenTide = NextGroupStrength(TEXT("Green Tide"), GreenTide, GetGreenTideCauses(), GreenTideGrowth, GreenTideDecline, GreenTideMax);
+		if (GreenTide > GreenTideWarnAbove)
+		{
+			Say(*GreenTideName.ToString(), TEXT("The square was full today. Windward wants clean power, not more excuses, and we will remember that at the election."), TEXT("GreenTideStrong"));
+		}
+	}
+	if (CurrentLedger.Month >= GreenTideFromMonth)
+	{
+		Say(*GreenTideName.ToString(), TEXT("Our campaign starts today. We want an end date for coal, clean power for most of the island and honest deals with companies."), TEXT("GreenTideStarts"));
 	}
 }
 
@@ -1751,7 +1799,7 @@ TArray<FWindwardDistrictVote> AWindwardSimulation::GetVotes() const
 		const FWindwardDistrict& D = DistrictStates[i];
 		FWindwardDistrictVote& V = Votes.AddDefaulted_GetRef();
 		V.Name = Districts[i].Name;
-		V.Vote = FMath::Clamp(D.Support + PromisePoints - Opposition, 0.0f, 100.0f);
+		V.Vote = FMath::Clamp(D.Support + PromisePoints - Opposition - GreenTide, 0.0f, 100.0f);
 		V.People = D.People;
 		V.Concern = D.People > 0 ? D.MonthConcern : LOCTEXT("ConcernEmpty", "Nobody lives here");
 	}
@@ -2009,7 +2057,7 @@ void AWindwardSimulation::HoldElection()
 	{
 		Log += FString::Printf(TEXT(" | %s %.2f (%d people, %s)"), *V.Name.ToString(), V.Vote, V.People, *V.Concern.ToString());
 	}
-	UE_LOG(LogTemp, Display, TEXT("Windward election | approval %.2f | opposition %.2f%s"), Result.Approval, Opposition, *Log);
+	UE_LOG(LogTemp, Display, TEXT("Windward election | approval %.2f | opposition %.2f | Green Tide %.2f%s"), Result.Approval, Opposition, GreenTide, *Log);
 }
 
 bool AWindwardSimulation::CanActInDistrict(int32 DistrictIndex, int32 LastMonth, int32 Cost, FText& OutReason) const
@@ -3036,6 +3084,7 @@ void AWindwardSimulation::StepMonth()
 	CloseEnergyBills();
 	StepDistricts();
 	StepOpposition();
+	StepGreenTide();
 	UpdatePromises(false);
 
 	// ----- Month report and goal scores -----
@@ -3154,6 +3203,7 @@ void AWindwardSimulation::StepMonth()
 	RefreshMetrics();
 	Report.Approval = GetApproval();
 	Report.Opposition = Opposition;
+	Report.GreenTide = GreenTide;
 	{
 		const FWindwardScores Now = GetScores();
 		UE_LOG(LogTemp, Display, TEXT("Windward %02d/%d | Quotient %.1f | Clean %.0f%% [%.0f] | Jobs %.0f%% [%.0f] | Happiness %.0f [%.0f] | CO2 %.0f of %.0f t [%.0f] | Money %d (%+d) | People %d | Buildings %d | Blackout months %d | Smoke drift %.0f deg push %.2f"),
@@ -3483,12 +3533,19 @@ void AWindwardSimulation::RecalculateEnvironment()
 	bEnvironmentDirty = false;
 }
 
+bool AWindwardSimulation::NeedsJobsAfterCoal() const
+{
+	// Jobs on offer, not people in work: more industry does not help a coal worker who still needs retraining.
+	return Buildings.ContainsByPredicate([](const FWindwardBuilding& B) { return B.Data && B.Data->Role == EWindwardRole::CoalPlant && B.CoalStage >= EWindwardCoalStage::Announced; })
+		&& 100.0f * Metrics.Jobs.Other() < IndustryGrowsBelowJobsPercent * Metrics.Workers;
+}
+
 void AWindwardSimulation::GrowZones()
 {
 	const float H = Metrics.Happiness;
 	const int32 Target = FMath::FloorToInt(GrowthPerMonthAtHappiness50 * H / 50.0f);
 	const bool bWantHomes = Metrics.JobsPercent >= IndustryGrowsBelowJobsPercent || H >= FlatBlocksFromHappiness;
-	const bool bWantIndustry = Metrics.JobsPercent < IndustryGrowsBelowJobsPercent;
+	const bool bWantIndustry = Metrics.JobsPercent < IndustryGrowsBelowJobsPercent || NeedsJobsAfterCoal();
 
 	int32 Grown = 0;
 	for (int32 k = 0; k < Target * 2 && Grown < Target; ++k)

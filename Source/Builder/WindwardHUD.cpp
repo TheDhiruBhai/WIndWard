@@ -455,7 +455,7 @@ void AWindwardHUD::DrawTopBar(float S)
 	DrawCard(X, CY, CW, CH, TEXT("SDG 9  JOBS"), FString::Printf(TEXT("%.0f%%"), Jobs), Grade(Jobs, Simulation->JobsTarget),
 		Jobs / 100.0f, Grade(Jobs, Simulation->JobsTarget), Simulation->JobsTarget / 100.0f, Scores.GetGoal(9), S);
 	AddButton(X, CY, CW, CH, [this]() { ToggleGoalsPanel(); });
-	Tip(X, CW, FString::Printf(TEXT("SDG 9 Jobs: %d of %d workers have a job. Jobs on offer: fossil %d, industry %d, construction %d, clean operations %d, services %d. Coal workers retrained for other work: %d of %d. Industry zones grow when jobs run short. Unemployment lowers happiness and tax income. Yellow: the goal's score (0 to 100) at the last month end. Click for its parts."),
+	Tip(X, CW, FString::Printf(TEXT("SDG 9 Jobs: %d of %d workers have a job. Jobs on offer: fossil %d, industry %d, construction %d, clean operations %d, services %d. Coal workers retrained for other work: %d of %d. Industry zones grow when jobs run short, and after you announce the coal closure also when they would without the plant. Unemployment lowers happiness and tax income. Yellow: the goal's score (0 to 100) at the last month end. Click for its parts."),
 		M.Employed, M.Workers, M.Jobs.Fossil, M.Jobs.Industry, M.Jobs.Construction, M.Jobs.CleanOperations, M.Jobs.Services, Simulation->GetRetrained(), Simulation->RetrainedMax));
 	X += CW + Gap;
 
@@ -1629,28 +1629,34 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 		PoliticsTab.Columns[1].Add(Pledges);
 	}
 
-	FSection Against{ FString::Printf(TEXT("OPPOSITION: %s"), *Sim->OppositionName.ToString().ToUpper()) };
-	const float Opposition = Sim->GetOppositionStrength();
-	Against.Rows.Add({ TEXT("Strength, taken off every vote"), FString::Printf(TEXT("%.2f of %.0f"), Opposition, Sim->OppositionMax), Opposition > 0.0f ? ColBad : ColText });
-	const bool bCampaigning = Current.Month >= Sim->OppositionFromMonth;
-	if (!bCampaigning)
+	auto GroupSection = [&](const FString& Title, float Strength, float Max, int32 FromMonth, const TArray<FWindwardOppositionCause>& Causes, float Growth, float Decline)
 	{
-		Against.Rows.Add({ TEXT("Campaign starts"), MonthLabel(Sim->OppositionFromMonth), ColText });
-	}
-	bool bFed = false;
-	for (const FWindwardOppositionCause& C : Sim->GetOppositionCauses())
-	{
-		bFed |= C.bActive;
-		Against.Rows.Add({ FString::Printf(TEXT("   %s"), *C.Name.ToString()), !C.bActive ? FString(TEXT("No")) : bCampaigning ? FString::Printf(TEXT("%+.2f a month"), Sim->OppositionGrowth) : FString(TEXT("Yes")),
-			C.bActive ? ColBad : ColGood, ColMuted });
-	}
-	if (!bFed && Opposition > 0.0f)
-	{
-		Against.Rows.Add({ TEXT("   Nothing feeds it"), FString::Printf(TEXT("%+.2f a month"), -Sim->OppositionDecline), ColGood, ColMuted });
-	}
+		FSection Group{ Title };
+		Group.Rows.Add({ TEXT("Strength, taken off every vote"), FString::Printf(TEXT("%.2f of %.0f"), Strength, Max), Strength > 0.0f ? ColBad : ColText });
+		const bool bCampaigning = Current.Month >= FromMonth;
+		if (!bCampaigning)
+		{
+			Group.Rows.Add({ TEXT("Campaign starts"), MonthLabel(FromMonth), ColText });
+		}
+		bool bFed = false;
+		for (const FWindwardOppositionCause& C : Causes)
+		{
+			bFed |= C.bActive;
+			Group.Rows.Add({ FString::Printf(TEXT("   %s"), *C.Name.ToString()), !C.bActive ? FString(TEXT("No")) : bCampaigning ? FString::Printf(TEXT("%+.2f a month"), Growth) : FString(TEXT("Yes")),
+				C.bActive ? ColBad : ColGood, ColMuted });
+		}
+		if (!bFed && Strength > 0.0f)
+		{
+			Group.Rows.Add({ TEXT("   Nothing feeds it"), FString::Printf(TEXT("%+.2f a month"), -Decline), ColGood, ColMuted });
+		}
+		return Group;
+	};
 	if (!bChoosing)
 	{
-		PoliticsTab.Columns[0].Add(Against);
+		PoliticsTab.Columns[0].Add(GroupSection(FString::Printf(TEXT("OPPOSITION: %s"), *Sim->OppositionName.ToString().ToUpper()), Sim->GetOppositionStrength(), Sim->OppositionMax,
+			Sim->OppositionFromMonth, Sim->GetOppositionCauses(), Sim->OppositionGrowth, Sim->OppositionDecline));
+		PoliticsTab.Columns[1].Add(GroupSection(Sim->GreenTideName.ToString().ToUpper(), Sim->GetGreenTideStrength(), Sim->GreenTideMax,
+			Sim->GreenTideFromMonth, Sim->GetGreenTideCauses(), Sim->GreenTideGrowth, Sim->GreenTideDecline));
 	}
 
 	FSection Now{ TEXT("HAPPENING NOW"), TEXT("Nothing special") };
@@ -1951,7 +1957,7 @@ void AWindwardHUD::DrawEndScreen(float S)
 	const float Pad = 24.0f * S, RowH = 21.0f * S, HeadH = 24.0f * S, SecGap = 14.0f * S, BtnH = 36.0f * S;
 	const float W = 860.0f * S, ColGap = 36.0f * S, ColW = (W - 2.0f * Pad - ColGap) * 0.5f;
 	// Left: election (if there was one) and carbon. Right: scores. Below, over both: the big moves and the question.
-	const float LeftH = (R.bElectionHeld ? HeadH + (1 + R.Votes.Num()) * RowH + SecGap : 0.0f) + HeadH + 3 * RowH;
+	const float LeftH = (R.bElectionHeld ? HeadH + (2 + R.Votes.Num()) * RowH + SecGap : 0.0f) + HeadH + 3 * RowH;
 	const float RightH = HeadH + (Scores.Goals.Num() + 2) * RowH;
 	const float TopH = 110.0f * S, ColumnsH = FMath::Max(LeftH, RightH) + SecGap;
 	const float MovesH = HeadH + FMath::Max(1, R.Moves.Num()) * RowH + SecGap;
@@ -1987,6 +1993,8 @@ void AWindwardHUD::DrawEndScreen(float S)
 		{
 			Row(FString::Printf(TEXT("   %s, %d people"), *V.Name.ToString(), V.People), FString::Printf(TEXT("%.1f"), V.Vote), V.People > 0 ? Grade(V.Vote, Needed) : ColMuted, ColMuted);
 		}
+		const float Tide = Simulation->GetGreenTideStrength();
+		Row(FString::Printf(TEXT("%s, taken off every vote"), *Simulation->GreenTideName.ToString()), FString::Printf(TEXT("%.2f of %.0f"), Tide, Simulation->GreenTideMax), Tide > 0.0f ? ColBad : ColText);
 		RowY += SecGap;
 	}
 	Head(TEXT("CARBON"));

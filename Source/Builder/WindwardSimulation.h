@@ -448,6 +448,8 @@ struct FWindwardMonthReport
 	/** Approval if the election were held at this month end, and the opposition's strength. After families moved, as in the election. */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") float Approval = 0.0f;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") float Opposition = 0.0f;
+	/** Green Tide's strength at the same moment. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") float GreenTide = 0.0f;
 };
 
 /** What a story event does while it lasts. */
@@ -746,7 +748,7 @@ struct FWindwardDistrictVote
 	GENERATED_BODY()
 
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") FText Name;
-	/** Support plus promise points minus opposition (0-100). */
+	/** Support plus promise points minus opposition and Green Tide (0-100). */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") float Vote = 0.0f;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") int32 People = 0;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") FText Concern;
@@ -808,14 +810,14 @@ struct FWindwardGameResult
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") TArray<FWindwardDistrictOutcome> Outcomes;
 };
 
-/** One thing that can make the opposition stronger. */
+/** One thing that can make a pressure group (the opposition or Green Tide) stronger. */
 USTRUCT(BlueprintType)
 struct FWindwardOppositionCause
 {
 	GENERATED_BODY()
 
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") FText Name;
-	/** True if it makes the opposition grow now. */
+	/** True if it makes the group grow now. */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") bool bActive = false;
 };
 
@@ -1441,7 +1443,7 @@ public:
 
 	/** Clean operations jobs at the old coal site once the battery works. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Coal", meta = (ClampMin = "0"))
-	int32 RepurposeJobs = 20;
+	int32 RepurposeJobs = 40;
 
 	/** Awareness in every district at the start. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Districts", meta = (ClampMin = "0", ClampMax = "100"))
@@ -1545,6 +1547,45 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics", meta = (ClampMin = "0", ClampMax = "100"))
 	float OppositionUnemploymentAbovePercent = 15.0f;
 
+	// Green Tide: a second group, against coal. It works like the opposition and also comes off every vote.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics")
+	FText GreenTideName;
+
+	/** First month Green Tide campaigns (1 = the first month of the game). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics", meta = (ClampMin = "1"))
+	int32 GreenTideFromMonth = 25;
+
+	/** Strength it gains each month for each cause. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics", meta = (ClampMin = "0"))
+	float GreenTideGrowth = 0.25f;
+
+	/** Strength it loses in a month without any cause. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics", meta = (ClampMin = "0"))
+	float GreenTideDecline = 0.25f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics", meta = (ClampMin = "0"))
+	float GreenTideMax = 8.0f;
+
+	/** Warn once when Green Tide is stronger than this. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics", meta = (ClampMin = "0"))
+	float GreenTideWarnAbove = 4.0f;
+
+	/** Cause: the coal plant is Open, or still runs more than this many months after its closure was announced... */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics", meta = (ClampMin = "0"))
+	int32 GreenTideCoalNoticeMonths = 24;
+
+	/** ...or this investor offer (Id in StoryEvents) was accepted without checking its claim... */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics")
+	FName GreenTideOffer = TEXT("WrenhallowOffer");
+
+	/** ...and this month has passed... */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics", meta = (ClampMin = "0"))
+	int32 GreenTideOfferAfterMonth = 30;
+
+	/** ...or average clean power over the last 12 months is below this. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics", meta = (ClampMin = "0", ClampMax = "100"))
+	float GreenTideCleanBelowPercent = 50.0f;
+
 	/** Coins to build the flood defences. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Events", meta = (ClampMin = "0"))
 	int32 DefenceCost = 1000;
@@ -1644,7 +1685,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Zones")
 	float FlatBlocksFromHappiness = 60.0f;
 
-	/** Industry grows while Jobs is below this %; homes grow while it is at or above it. */
+	/**
+	 * Industry grows while Jobs is below this %; homes grow while it is at or above it.
+	 * Once the coal closure is announced, industry also grows while the jobs outside the plant are below this % of the workers.
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Zones")
 	float IndustryGrowsBelowJobsPercent = 90.0f;
 
@@ -2154,6 +2198,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Windward|Politics")
 	float GetOppositionStrength() const { return Opposition; }
 
+	UFUNCTION(BlueprintPure, Category = "Windward|Politics")
+	float GetGreenTideStrength() const { return GreenTide; }
+
 	/** Opens the promise choice, which holds the clock until StartTerm(). Only before the first hour of a game has passed. */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Politics")
 	bool BeginPromiseChoice();
@@ -2278,6 +2325,10 @@ public:
 	/** Everything that can feed the opposition, and whether it does now. */
 	UFUNCTION(BlueprintPure, Category = "Windward|Politics")
 	TArray<FWindwardOppositionCause> GetOppositionCauses() const;
+
+	/** The same for Green Tide. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Politics")
+	TArray<FWindwardOppositionCause> GetGreenTideCauses() const;
 
 	/** Only filled in once the game is over. */
 	UFUNCTION(BlueprintPure, Category = "Windward|Politics")
@@ -2496,6 +2547,12 @@ private:
 	void CheckGameEnd();
 	/** Starts the opposition's campaign and makes it stronger or weaker. Called once a month, after the bills. */
 	void StepOpposition();
+	/** The same for Green Tide. */
+	void StepGreenTide();
+	/** Strength of a pressure group after the month that just ended: Growth for each active cause, or minus Decline without any. */
+	float NextGroupStrength(const TCHAR* LogName, float Strength, const TArray<FWindwardOppositionCause>& Causes, float Growth, float Decline, float Max) const;
+	/** True once the coal closure is announced and the jobs outside the plant are too few for the town's workers. */
+	bool NeedsJobsAfterCoal() const;
 	/** State of a promise now. bAtElection also decides the ones that stay open until the election. */
 	EWindwardPromiseState JudgePromise(const FWindwardPromiseInfo& Info, bool bAtElection) const;
 	/** Works out the goal scores of the month that just ended. Called once a month, after its report and before families move. */
@@ -2794,6 +2851,8 @@ private:
 
 	UPROPERTY()
 	float Opposition = 0.0f;
+	UPROPERTY()
+	float GreenTide = 0.0f;
 	UPROPERTY()
 	FWindwardGameResult Result;
 	UPROPERTY()
