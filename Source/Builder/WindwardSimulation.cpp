@@ -287,6 +287,8 @@ void AWindwardSimulation::StartNewGame()
 	CleanMonths.Reset();
 	ReportHistory.Reset();
 	ScoreHistory.Reset();
+	bYearCardOpen = false;
+	EmergencyMonth = 0;
 	LedgerHistory.Reset();
 	CurrentLedger = FWindwardLedger();
 	CurrentLedger.Month = 1;
@@ -391,6 +393,12 @@ void AWindwardSimulation::StartNewGame()
 
 	// What the goal scores compare with.
 	StartWorkers = Metrics.Workers;
+	StartAverageSupport = GetAverageSupport();
+	StartDistrictPeople.Reset();
+	for (const FWindwardDistrict& D : DistrictStates)
+	{
+		StartDistrictPeople.Add(D.People);
+	}
 	StartHouseholdDayKW = StartHouseholdEveningKW = 0.0f;
 	int32 StartHouseholds = 0;
 	for (const FWindwardBuilding& B : Buildings)
@@ -1943,8 +1951,14 @@ bool AWindwardSimulation::PickEventButton(int32 Button)
 	return true;
 }
 
+void AWindwardSimulation::CloseYearCard()
+{
+	bYearCardOpen = false;
+}
+
 void AWindwardSimulation::AnswerEvents()
 {
+	CloseYearCard();
 	while (const FWindwardStoryEvent* E = GetOpenEvent())
 	{
 		const int32* Planned = EventChoices.Find(E->Id);
@@ -2482,6 +2496,7 @@ void AWindwardSimulation::StepMonth()
 	Report.AverageBillPercent = Metrics.AverageBillPercent;
 	Report.Support = GetAverageSupport();
 	Report.Awareness = GetAverageAwareness();
+	Report.SupportChange = Report.Support - (ReportHistory.Num() > 1 ? ReportHistory[ReportHistory.Num() - 2].Support : StartAverageSupport);
 	StepScores();
 
 	// ----- Market -----
@@ -2584,6 +2599,11 @@ void AWindwardSimulation::StepMonth()
 	CheckGameEnd();
 	if (!bGameOver)
 	{
+		if (YearCardMonths.Contains(Report.Month))
+		{
+			UE_LOG(LogTemp, Display, TEXT("Windward year card, month %d"), Report.Month);
+			bYearCardOpen = !bAnswerEvents;
+		}
 		StepEvents();
 	}
 }
@@ -3123,6 +3143,7 @@ void AWindwardSimulation::StepScores()
 	const int32 JobsNeeded = FMath::Max3(1, Now.Workers, StartWorkers);
 	FWindwardScores& Scores = ScoreHistory.AddDefaulted_GetRef();
 	Scores.Month = Now.Month;
+	Scores.Events = ActiveEvents;
 	Scores.Goals = {
 		{ 7, 0.0f, Goal7Weight, {
 			{ TEXT("CleanPower"), LOCTEXT("ScoreClean", "Clean power"), FString::Printf(TEXT("%.0f%% on average"), Clean), Clean, ScoreCleanPowerWeight },
@@ -3168,6 +3189,95 @@ void AWindwardSimulation::StepScores()
 	UE_LOG(LogTemp, Display, TEXT("Windward scores, month %d | Quotient %.1f%s"), Scores.Month, Scores.Quotient, *Log);
 }
 
+namespace
+{
+	/** True if this event can lower this part of a score. */
+	bool CanEventLower(EWindwardEventType Type, FName Part)
+	{
+		const bool bHomes = Part == TEXT("FairBills") || Part == TEXT("NotEnergyPoor");
+		const bool bBlackout = Part == TEXT("NoBlackout");
+		switch (Type)
+		{
+		case EWindwardEventType::BoilerFailure: return bBlackout || bHomes;
+		case EWindwardEventType::CalmSpell: return bBlackout || bHomes || Part == TEXT("CleanPower");
+		case EWindwardEventType::Flood: return bBlackout || bHomes || Part == TEXT("Support") || Part == TEXT("CleanPower");
+		case EWindwardEventType::Heatwave: return bBlackout || bHomes || Part == TEXT("EnergyUse");
+		default: return false;
+		}
+	}
+}
+
+TArray<FWindwardQuotientMove> AWindwardSimulation::FindQuotientMoves(int32 Count) const
+{
+	TArray<FWindwardQuotientMove> Moves;
+	const bool bCoalForced = Buildings.ContainsByPredicate([](const FWindwardBuilding& B) { return B.bForcedClosed; });
+	for (int32 i = 1; i < ScoreHistory.Num(); ++i)
+	{
+		const FWindwardScores& Old = ScoreHistory[i - 1];
+		const FWindwardScores& New = ScoreHistory[i];
+		const float Change = New.Quotient - Old.Quotient;
+		if (FMath::IsNearlyZero(Change, 0.05f))
+		{
+			continue;
+		}
+		// The part that pushed the Quotient furthest in the direction it went.
+		const FWindwardScorePart* Best = nullptr;
+		const FWindwardScorePart* BestOld = nullptr;
+		float BestPush = 0.0f;
+		for (int32 g = 0; g < New.Goals.Num(); ++g)
+		{
+			const FWindwardGoalScore& Goal = New.Goals[g];
+			float Unexplained = Goal.Score - Old.Goals[g].Score;
+			int32 Joined = INDEX_NONE;
+			TArray<float> Pushes;
+			for (int32 p = 0; p < Goal.Parts.Num(); ++p)
+			{
+				const FWindwardScorePart& Before = Old.Goals[g].Parts[p];
+				Pushes.Add((Goal.Parts[p].Score - Before.Score) * Before.Weight / 100.0f);
+				Unexplained -= Pushes.Last();
+				Joined = Before.Weight <= 0.0f && Goal.Parts[p].Weight > 0.0f ? p : Joined;
+			}
+			if (Joined != INDEX_NONE)
+			{
+				// A part that starts to count takes weight from the others. That is its doing.
+				Pushes[Joined] += Unexplained;
+			}
+			for (int32 p = 0; p < Pushes.Num(); ++p)
+			{
+				const float Push = Pushes[p] * Goal.Weight * FMath::Sign(Change);
+				if (Push > BestPush)
+				{
+					BestPush = Push;
+					Best = &Goal.Parts[p];
+					BestOld = &Old.Goals[g].Parts[p];
+				}
+			}
+		}
+		if (!Best)
+		{
+			continue;
+		}
+		FText Cause = BestOld->Weight <= 0.0f ? FText::Format(LOCTEXT("MoveJoined", "{0} starts to count, at {1}"), Best->Label, FMath::RoundToInt(Best->Score))
+			: FText::Format(LOCTEXT("MovePart", "{0}, {1} to {2}"), Best->Label, FMath::RoundToInt(BestOld->Score), FMath::RoundToInt(Best->Score));
+		if (Best->Key == TEXT("CleanIndustry"))
+		{
+			Cause = FText::Format(LOCTEXT("MoveCoal", "{0} ({1})"), Cause, FText::FromString(Best->Detail));
+		}
+		// The emergency can come late in a month, so the month after it is its work too.
+		const bool bEmergency = EmergencyMonth > 0 && (New.Month == EmergencyMonth || New.Month == EmergencyMonth + 1) && (bCoalForced || Best->Key == TEXT("Carbon"));
+		const FWindwardActiveEvent* Event = New.Events.FindByPredicate([Best](const FWindwardActiveEvent& E) { return CanEventLower(E.Type, Best->Key); });
+		if (Change < 0.0f && (bEmergency || Event))
+		{
+			Cause = FText::Format(LOCTEXT("MoveEvent", "{0}: {1}"), bEmergency ? LOCTEXT("MoveEmergency", "Climate emergency") : Event->Title, Cause);
+		}
+		Moves.Add({ New.Month, Change, Cause });
+	}
+	Moves.StableSort([](const FWindwardQuotientMove& A, const FWindwardQuotientMove& B) { return FMath::Abs(A.Change) > FMath::Abs(B.Change); });
+	Moves.SetNum(FMath::Clamp(Count, 0, Moves.Num()));
+	Moves.Sort([](const FWindwardQuotientMove& A, const FWindwardQuotientMove& B) { return A.Month < B.Month; });
+	return Moves;
+}
+
 EWindwardMedal AWindwardSimulation::GetMedalFor(float Quotient) const
 {
 	return Quotient >= PlatinumFrom ? EWindwardMedal::Platinum : Quotient >= GoldFrom ? EWindwardMedal::Gold
@@ -3208,6 +3318,7 @@ void AWindwardSimulation::CheckCarbonBudget()
 	}
 
 	bClimateEmergency = true;
+	EmergencyMonth = CurrentLedger.Month;
 	const bool bClosedNow = ForceCloseCoal();
 	Say(TEXT("Climate emergency"), bClosedNow
 		? TEXT("The carbon budget is used up. The coal plant has been closed for good.")
@@ -3246,10 +3357,28 @@ void AWindwardSimulation::CheckGameEnd()
 	}
 	Result.FinalYearCleanPercent = AverageCleanPercent(12);
 	Result.Medal = GetMedalFor(GetScores().Quotient);
+	Result.Moves = FindQuotientMoves(QuotientMovesShown);
+	Result.CO2UsedTonnes = GetLastMonthReport().CO2TotalTonnes;
+	Result.CO2IfAllCoalTonnes = 0.0f;
+	for (const FWindwardMonthReport& R : ReportHistory)
+	{
+		Result.CO2IfAllCoalTonnes += (R.CoalMWh + R.CleanMWh) * CoalReferenceCO2PerMWh;
+	}
+	Result.Outcomes.Reset();
+	for (int32 i = 0; i < DistrictStates.Num(); ++i)
+	{
+		const FWindwardDistrict& D = DistrictStates[i];
+		Result.Outcomes.Add({ Districts[i].Name, FMath::Clamp(Districts[i].StartSupport, 0.0f, 100.0f), D.Support, StartDistrictPeople[i], D.People, D.MonthConcern });
+	}
 	bGameOver = true;
 	bPaused = true;
 	UE_LOG(LogTemp, Display, TEXT("Windward game over after %d months | %s | Quotient %.1f, %s | final-year clean power %.1f%% | %s"), Metrics.MonthsElapsed,
 		Result.bWon ? TEXT("won") : TEXT("not won"), GetScores().Quotient, *StaticEnum<EWindwardMedal>()->GetDisplayNameTextByValue(static_cast<int64>(Result.Medal)).ToString(), Result.FinalYearCleanPercent, *Result.Reason.ToString());
+	for (const FWindwardQuotientMove& Move : Result.Moves)
+	{
+		UE_LOG(LogTemp, Display, TEXT("Windward game over | month %d, Quotient %+.1f: %s"), Move.Month, Move.Change, *Move.Cause.ToString());
+	}
+	UE_LOG(LogTemp, Display, TEXT("Windward game over | CO2 %.0f t, %.0f t if coal had made all the power"), Result.CO2UsedTonnes, Result.CO2IfAllCoalTonnes);
 	OnGameEnded.Broadcast(Result.bWon, Result.Reason);
 }
 

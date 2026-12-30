@@ -400,9 +400,43 @@ struct FWindwardMonthReport
 	/** Averages over the districts, weighted by people. */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") float Support = 0.0f;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") float Awareness = 0.0f;
+	/** Support against the month before (for month 1: against the start). */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") float SupportChange = 0.0f;
 	/** Approval if the election were held at this month end, and the opposition's strength. After families moved, as in the election. */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") float Approval = 0.0f;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") float Opposition = 0.0f;
+};
+
+/** What a story event does while it lasts. */
+UENUM(BlueprintType)
+enum class EWindwardEventType : uint8
+{
+	/** Nothing: only its card or message. */
+	Message,
+	/** Coal plants make at most Amount kW, and buildings in District go dark first. */
+	BoilerFailure,
+	/** The wind is Calm. */
+	CalmSpell,
+	/** Riverside has no power, repairs cost Cost and every flooded district gets Support. Nothing happens if the defences are finished. */
+	Flood,
+	/** Evening demand is Amount higher (0.2 = 20%). Homes near a park get only part of that. */
+	Heatwave,
+	/** Coal fuel costs Amount more (0.25 = 25%). */
+	FuelShock
+};
+
+/** An event that is changing the town now. */
+USTRUCT(BlueprintType)
+struct FWindwardActiveEvent
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") EWindwardEventType Type = EWindwardEventType::Message;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") FText Title;
+	/** It stops when this month ends (1 = the first month of the game). */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 LastMonth = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") float Amount = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 District = -1;
 };
 
 /** One part of a goal's score. */
@@ -447,6 +481,8 @@ struct FWindwardScores
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Scores") int32 Month = 0;
 	/** SDG 7, 9, 11 and 13. Empty until a month has finished. */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Scores") TArray<FWindwardGoalScore> Goals;
+	/** Story events that ran in this month. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Scores") TArray<FWindwardActiveEvent> Events;
 	/** The four goals together (0-100), rounded to one decimal so what the player reads is what the medals use. */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Scores") float Quotient = 0.0f;
 
@@ -650,6 +686,35 @@ struct FWindwardDistrictVote
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") FText Concern;
 };
 
+/** A month in which the Quotient moved a lot. */
+USTRUCT(BlueprintType)
+struct FWindwardQuotientMove
+{
+	GENERATED_BODY()
+
+	/** 1 = the first month of the game. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Scores") int32 Month = 0;
+	/** Against the month before. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Scores") float Change = 0.0f;
+	/** The score part that did most of it, and the event behind it if there was one. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Scores") FText Cause;
+};
+
+/** What the transition did to one district. */
+USTRUCT(BlueprintType)
+struct FWindwardDistrictOutcome
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") FText Name;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") float StartSupport = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") float EndSupport = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") int32 StartPeople = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") int32 EndPeople = 0;
+	/** Main concern at the last month end. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") FText Concern;
+};
+
 /** How the game ended, for the end screen. */
 USTRUCT(BlueprintType)
 struct FWindwardGameResult
@@ -668,6 +733,13 @@ struct FWindwardGameResult
 	/** Clean share (0-100) of the power used in the last 12 months. */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") float FinalYearCleanPercent = 0.0f;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") EWindwardMedal Medal = EWindwardMedal::None;
+	/** The months where the Quotient moved most, in order of time. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") TArray<FWindwardQuotientMove> Moves;
+	/** All CO2 of the game (coal + embodied), and what the same power would have cost if coal had made all of it. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") float CO2UsedTonnes = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") float CO2IfAllCoalTonnes = 0.0f;
+	/** Same order as the districts. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") TArray<FWindwardDistrictOutcome> Outcomes;
 };
 
 /** One thing that can make the opposition stronger. */
@@ -679,24 +751,6 @@ struct FWindwardOppositionCause
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") FText Name;
 	/** True if it makes the opposition grow now. */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") bool bActive = false;
-};
-
-/** What a story event does while it lasts. */
-UENUM(BlueprintType)
-enum class EWindwardEventType : uint8
-{
-	/** Nothing: only its card or message. */
-	Message,
-	/** Coal plants make at most Amount kW, and buildings in District go dark first. */
-	BoilerFailure,
-	/** The wind is Calm. */
-	CalmSpell,
-	/** Riverside has no power, repairs cost Cost and every flooded district gets Support. Nothing happens if the defences are finished. */
-	Flood,
-	/** Evening demand is Amount higher (0.2 = 20%). Homes near a park get only part of that. */
-	Heatwave,
-	/** Coal fuel costs Amount more (0.25 = 25%). */
-	FuelShock
 };
 
 /** One choice on an event's card. */
@@ -744,20 +798,6 @@ struct FWindwardStoryEvent
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") FText Text;
 	/** With buttons (up to 3) a card holds the clock until the player picks one. Without, it is a message. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") TArray<FWindwardEventButton> Buttons;
-};
-
-/** An event that is changing the town now. */
-USTRUCT(BlueprintType)
-struct FWindwardActiveEvent
-{
-	GENERATED_BODY()
-
-	UPROPERTY(BlueprintReadOnly, Category = "Windward") EWindwardEventType Type = EWindwardEventType::Message;
-	UPROPERTY(BlueprintReadOnly, Category = "Windward") FText Title;
-	/** It stops when this month ends (1 = the first month of the game). */
-	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 LastMonth = 0;
-	UPROPERTY(BlueprintReadOnly, Category = "Windward") float Amount = 0.0f;
-	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 District = -1;
 };
 
 /** A straight road the level designer places in the starting town. */
@@ -1521,6 +1561,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "0", ClampMax = "100"))
 	float PlatinumFrom = 95.0f;
 
+	/** The end screen names this many months where the Quotient moved most. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "0"))
+	int32 QuotientMovesShown = 3;
+
+	/** A yearly card holds the clock after these months. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Reports")
+	TArray<int32> YearCardMonths = { 12, 24, 36 };
+
 	/** Clean power for the last clean power milestone. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Goals", meta = (ClampMin = "0", ClampMax = "100"))
 	float CleanMilestoneTarget = 70.0f;
@@ -1726,7 +1774,21 @@ public:
 
 	/** True while a card with buttons is open. The clock waits for the player. */
 	UFUNCTION(BlueprintPure, Category = "Windward|Time")
-	bool IsCardOpen() const { return GetOpenEvent() != nullptr; }
+	bool IsCardOpen() const { return IsYearCardOpen() || GetOpenEvent(); }
+
+	/** The yearly card, about the last finished month and the year before it. It comes before any event card. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Time")
+	bool IsYearCardOpen() const { return bYearCardOpen; }
+
+	UFUNCTION(BlueprintCallable, Category = "Windward|Time")
+	void CloseYearCard();
+
+	UFUNCTION(BlueprintPure, Category = "Windward|Time")
+	bool IsGameOver() const { return bGameOver; }
+
+	/** Clean share (0-100) of the power used in the last 12 months, or as many as exist. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Query")
+	float GetCleanPercentLastYear() const { return AverageCleanPercent(12); }
 
 	/** Runs the simulation to the end of the current month, answering event cards itself. False if the game was already over. */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Time")
@@ -2188,6 +2250,8 @@ private:
 	EWindwardPromiseState JudgePromise(const FWindwardPromiseInfo& Info, bool bAtElection) const;
 	/** Works out the goal scores of the month that just ended. Called once a month, after its report and before families move. */
 	void StepScores();
+	/** The months where the Quotient moved most, with what did it. */
+	TArray<FWindwardQuotientMove> FindQuotientMoves(int32 Count) const;
 	/** Called every hour and month. A broken promise stays broken. */
 	void UpdatePromises(bool bAtElection);
 	/** Average bill (% of income) over the last 12 months that had homes. -1 if there were none. */
@@ -2418,6 +2482,13 @@ private:
 	TArray<FWindwardMonthReport> ReportHistory;
 	UPROPERTY()
 	TArray<FWindwardScores> ScoreHistory;
+	UPROPERTY()
+	bool bYearCardOpen = false;
+	/** Month of the climate emergency (1 = the first month). 0 = none. */
+	int32 EmergencyMonth = 0;
+	/** The starting town, for the first report and the end screen. */
+	float StartAverageSupport = 0.0f;
+	TArray<int32> StartDistrictPeople;
 	/** Workers in the starting town. */
 	int32 StartWorkers = 0;
 	/** Average power use of a household in the starting town (kW), by day and in the evening. */

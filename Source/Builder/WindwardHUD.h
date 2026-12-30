@@ -50,6 +50,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|UI", meta = (ClampMin = "0.1"))
 	float NumberRollSpeed = 4.0f;
 
+	/** No monthly report from this game speed up: the months pass too fast to read it. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|UI", meta = (ClampMin = "0"))
+	float HideReportFromSpeed = 4.0f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|UI")
 	FLinearColor PanelColor = FLinearColor(0.035f, 0.07f, 0.09f, 0.82f);
 
@@ -121,6 +125,8 @@ private:
 		FString Text;
 		FLinearColor Color;
 		double Time = 0.0;
+		/** Clicking it opens the Money tab of the Town Hall. */
+		bool bOpensTownHall = false;
 	};
 
 	bool EnsureRefs();
@@ -137,6 +143,8 @@ private:
 	void DrawTownHallPanel(float S);
 	void DrawMilestonePanel(float S);
 	void DrawEndScreen(float S);
+	/** The card after a finished year. */
+	void DrawYearCard(float S);
 	/** The card of the story event that waits for a choice. */
 	void DrawEventCard(float S);
 	void DrawConstruction(float S);
@@ -148,14 +156,18 @@ private:
 	/** Top-bar cards this frame, for hover explanations. */
 	TArray<TPair<FBox2D, FString>> CardTips;
 	TSet<int32> UnderConstruction;
-	int32 LastMonthPopulation = -1;
-	float LastMonthHappiness = -1.0f;
 	float OverlayPanelBottom = 0.0f;
 	/** Returns the number of lines. */
 	int32 DrawWrapped(const FString& Text, float X, float Y, float MaxW, const FLinearColor& Color, float Scale, float LineH);
 	void DrawCard(float X, float Y, float W, float H, const FString& Label, const FString& Value, const FLinearColor& ValueColor,
 		float Bar, const FLinearColor& BarColor, float Target, float Score, float S);
 	void DrawPanel(float X, float Y, float W, float H, const FLinearColor& Color);
+	/** A panel that also takes away the buttons it covers. */
+	void DrawCoverPanel(float X, float Y, float W, float H);
+	/** Label on the left, value against the right edge. */
+	void DrawRow(const FString& Label, const FString& Value, float X, float Y, float W, const FLinearColor& Color, const FLinearColor& LabelColor, float S);
+	/** A button with a centred label. */
+	void DrawTextButton(const FString& Label, float X, float Y, float W, float H, float S, bool bStrong, TFunction<void()> OnClick);
 	void DrawLabel(const FString& Text, float X, float Y, const FLinearColor& Color, UFont* Font, float Scale, bool bCentered = false);
 	void AddButton(float X, float Y, float W, float H, TFunction<void()> OnClick);
 	float Roll(FName Key, float Target);
@@ -183,10 +195,10 @@ private:
 	TMap<FName, float> Rolled;
 	double LastDrawTime = 0.0;
 	float DeltaSeconds = 0.0f;
-	/** True from the end of the game until a reset. */
+	/** True from the end of the game until a reset, or until the player chooses to keep looking. */
 	bool bShowEndScreen = false;
-	/** An event card was open in the last frame. */
-	bool bHadEventCard = false;
+	/** A yearly or event card was open in the last frame. */
+	bool bHadCard = false;
 	/** Lines of text on the event card, counted while drawing. */
 	int32 EventTextLines = 3;
 	bool bBoundEvents = false;
