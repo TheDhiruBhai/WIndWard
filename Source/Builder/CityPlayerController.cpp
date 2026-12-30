@@ -1245,6 +1245,8 @@ namespace
 		int32 StartingMoney = 0;
 		/** Election promises, by their Id in the promise table. */
 		TArray<FName> Promises;
+		/** Button to pick (0 = the first) on the card of these story events. The others get the first button. */
+		TMap<FName, int32> EventChoices;
 	};
 
 	/** The plans WindwardEconTest can run. Add a plan or a step here. */
@@ -1441,8 +1443,14 @@ namespace
 	}
 }
 
-void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed)
+void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed, const FString& Option)
 {
+	const bool bNoEvents = Option.TrimStartAndEnd().Equals(TEXT("NoEvents"), ESearchCase::IgnoreCase);
+	if (!bNoEvents && !Option.TrimStartAndEnd().IsEmpty())
+	{
+		UE_LOG(LogTemp, Error, TEXT("WindwardEconTest: unknown option '%s'. Only NoEvents works."), *Option);
+		return;
+	}
 	const FEconPlan* Found = GetEconPlans().FindByPredicate([&Plan](const FEconPlan& P) { return Plan.Equals(P.Name, ESearchCase::IgnoreCase); });
 	if (!Found || !Simulation || !GridManager)
 	{
@@ -1465,9 +1473,11 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed)
 	{
 		Simulation->StartingMoney = Found->StartingMoney;
 	}
+	const TGuardValue<bool> EventsInThisRun(Simulation->bStoryEvents, Simulation->bStoryEvents && !bNoEvents);
 	ResetTown();
 	Simulation->StartingMoney = NormalStartingMoney;
 	StartTermWith(Found->Promises);
+	Simulation->SetEventChoices(Found->EventChoices);
 
 	const FIntPoint GridSize(GridManager->GridSizeX, GridManager->GridSizeY);
 	FString Csv = TEXT("Month,Wind,Money,Net,CleanPercent,CO2Total,DemandMWh,CoalMWh,CleanMWh,Happiness,Workers,Employed,People,BlackoutHours,SoldMWh,LoanOwed,EnergyPoorPercent,AverageBillPercent,JobsFossil,JobsIndustry,JobsConstruction,JobsCleanOps,JobsServices,Retrained,Support,Awareness,Approval,Opposition\n");
@@ -1515,7 +1525,7 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed)
 	FailedSteps += StepsLeft.Num();
 
 	const FString BasePath = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("EconTest")
-		/ FString::Printf(TEXT("%s_%d"), Found->Name, Simulation->RandomSeed));
+		/ FString::Printf(TEXT("%s_%d%s"), Found->Name, Simulation->RandomSeed, bNoEvents ? TEXT("_NoEvents") : TEXT("")));
 	const FString File = BasePath + TEXT(".csv");
 	const FString LedgerFile = BasePath + TEXT("_ledger.csv");
 	const TPair<const FString*, const FString*> Outputs[] = { { &File, &Csv }, { &LedgerFile, &LedgerCsv } };
@@ -1528,8 +1538,8 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed)
 		}
 	}
 	const FWindwardMonthReport Last = Simulation->GetLastMonthReport();
-	UE_LOG(LogTemp, Display, TEXT("WindwardEconTest: %s seed %d | %d months | %s, approval %.1f | money %d | CO2 %.0f t | %d failed actions | %s"),
-		Found->Name, Simulation->RandomSeed, Rows, Simulation->GetGameResult().bWon ? TEXT("won") : TEXT("not won"), Last.Approval,
+	UE_LOG(LogTemp, Display, TEXT("WindwardEconTest: %s seed %d%s | %d months | %s, approval %.1f | money %d | CO2 %.0f t | %d failed actions | %s"),
+		Found->Name, Simulation->RandomSeed, bNoEvents ? TEXT(" NoEvents") : TEXT(""), Rows, Simulation->GetGameResult().bWon ? TEXT("won") : TEXT("not won"), Last.Approval,
 		Last.Money, Last.CO2TotalTonnes, FailedSteps, *File);
 }
 

@@ -141,12 +141,13 @@ public:
 	void WindwardTestTown();
 
 	/**
-	 * Console: WindwardEconTest <Plan> [Seed]. Starts a new game, plays the plan's scripted actions to the end of
+	 * Console: WindwardEconTest <Plan> [Seed] [NoEvents]. Starts a new game, plays the plan's scripted actions to the end of
 	 * the game and writes one row a month to Saved/EconTest/<Plan>_<Seed>.csv,
 	 * and one row per money line to <Plan>_<Seed>_ledger.csv. Plans are in GetEconPlans().
+	 * With NoEvents the story events are off and the files are called <Plan>_<Seed>_NoEvents.
 	 */
 	UFUNCTION(Exec)
-	void WindwardEconTest(const FString& Plan, int32 Seed = 0);
+	void WindwardEconTest(const FString& Plan, int32 Seed = 0, const FString& Option = TEXT(""));
 
 	/** Console test: prints a patch of noise-generated terrain to the log (~ water, ^ hills, . land). */
 	UFUNCTION(Exec)

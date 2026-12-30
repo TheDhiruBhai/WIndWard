@@ -295,6 +295,15 @@ void AWindwardHUD::DrawHUD()
 	LastDrawTime = Now;
 
 	const float S = UIScale > 0.0f ? UIScale : FMath::Max(0.7f, Canvas->SizeY / 1080.0f) * 1.08f;
+	const bool bEventCard = Simulation->GetOpenEvent() != nullptr;
+	if (bEventCard && !bHadEventCard)
+	{
+		// The game waits for the card, so make sure it can be seen.
+		bShowUI = true;
+		bShowGoalsPanel = false;
+		bShowTownHallPanel = false;
+	}
+	bHadEventCard = bEventCard;
 	if (!bShowUI)
 	{
 		return;
@@ -322,6 +331,10 @@ void AWindwardHUD::DrawHUD()
 	if (bShowTownHallPanel || (Simulation->IsChoosingPromises() && !bShowGoalsPanel))
 	{
 		DrawTownHallPanel(S);
+	}
+	if (bEventCard && !bShowGoalsPanel && !bShowTownHallPanel)
+	{
+		DrawEventCard(S);
 	}
 	DrawMetricTooltip(S);
 
@@ -797,13 +810,14 @@ static const TCHAR* OwnerName(EWindwardOwner Owner)
 	}
 }
 
-void AWindwardHUD::DrawWrapped(const FString& Text, float X, float Y, float MaxW, const FLinearColor& Color, float Scale, float LineH)
+int32 AWindwardHUD::DrawWrapped(const FString& Text, float X, float Y, float MaxW, const FLinearColor& Color, float Scale, float LineH)
 {
 	UFont* Font = GEngine->GetSmallFont();
 	TArray<FString> Words;
 	Text.ParseIntoArray(Words, TEXT(" "));
 	FString Line;
 	float LY = Y;
+	int32 Lines = 0;
 	for (const FString& W : Words)
 	{
 		const FString Try = Line.IsEmpty() ? W : Line + TEXT(" ") + W;
@@ -813,6 +827,7 @@ void AWindwardHUD::DrawWrapped(const FString& Text, float X, float Y, float MaxW
 		{
 			DrawText(Line, Color, X, LY, Font, Scale);
 			LY += LineH;
+			++Lines;
 			Line = W;
 		}
 		else
@@ -823,7 +838,9 @@ void AWindwardHUD::DrawWrapped(const FString& Text, float X, float Y, float MaxW
 	if (!Line.IsEmpty())
 	{
 		DrawText(Line, Color, X, LY, Font, Scale);
+		++Lines;
 	}
+	return Lines;
 }
 
 void AWindwardHUD::DrawInspectPanel(float S)
@@ -906,6 +923,10 @@ void AWindwardHUD::DrawInspectPanel(float S)
 		if (B.IsCoalRunning())
 		{
 			Line(FString::Printf(TEXT("%.0f kW right now, %.1f t CO2 per MWh"), Simulation->GetOutputNowKW(B.Id), D->CO2PerMWh), ColMuted);
+			if (Simulation->GetCoalMaxKW(B) < D->MaxOutputKW)
+			{
+				Line(FString::Printf(TEXT("Boiler failure: %.0f kW at most"), Simulation->GetCoalMaxKW(B)), ColBad);
+			}
 			const int32 NoticeLeft = B.CoalAnnouncedMonth + Simulation->CoalNoticeMonths - Simulation->GetCurrentLedger().Month;
 			if (B.CoalStage != EWindwardCoalStage::Open && NoticeLeft > 0)
 			{
@@ -1402,7 +1423,7 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	}
 
 	const bool bChoosing = Sim->IsChoosingPromises();
-	auto PromiseText = [](const FText& Text, const FWindwardPromiseInfo& Info) { return FText::Format(Text, Info.Target).ToString(); };
+	auto PromiseText = [](const FText& Text, const FWindwardPromiseInfo& Info) { return FText::Format(Text, Info.Target, Info.MaxBlackoutMonths).ToString(); };
 	if (bChoosing)
 	{
 		for (int32 i = 0; i < Sim->PromiseTable.Num(); ++i)
@@ -1615,6 +1636,45 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 		}
 		X = Right + ColGap;
 	}
+}
+
+void AWindwardHUD::DrawEventCard(float S)
+{
+	const FWindwardStoryEvent* E = Simulation->GetOpenEvent();
+	if (!E)
+	{
+		return;
+	}
+	UFont* Small = GEngine->GetSmallFont();
+	const int32 NumButtons = FMath::Min(E->Buttons.Num(), AWindwardSimulation::MaxEventButtons);
+	const float Pad = 24.0f * S, LineH = 19.0f * S, BtnH = 34.0f * S, BtnGap = 8.0f * S;
+	const float W = 560.0f * S, TextY = 74.0f * S;
+	const float X = (Canvas->SizeX - W) * 0.5f, Y = Canvas->SizeY * 0.28f;
+	// The panel must be drawn before the text, so its height comes from the lines counted in the last frame.
+	const float H = TextY + EventTextLines * LineH + 16.0f * S + NumButtons * (BtnH + BtnGap) + 30.0f * S;
+	DrawPanel(X, Y, W, H, FLinearColor(PanelColor.R, PanelColor.G, PanelColor.B, 0.96f));
+	DrawRect(ColWarn, X, Y, W, 3.0f * S);
+	const FWindwardMetrics M = Simulation->GetMetrics();
+	DrawLabel(FString::Printf(TEXT("%s %d"), MonthName(M.Month), M.Year), X + Pad, Y + 16.0f * S, ColMuted, Small, 0.95f * S);
+	DrawLabel(E->Title.ToString(), X + Pad, Y + 34.0f * S, ColText, Small, 1.7f * S);
+	EventTextLines = DrawWrapped(E->Text.ToString(), X + Pad, Y + TextY, W - 2.0f * Pad, ColText, 1.05f * S, LineH);
+
+	float BY = Y + TextY + EventTextLines * LineH + 16.0f * S;
+	AWindwardSimulation* Sim = Simulation;
+	for (int32 i = 0; i < NumButtons; ++i)
+	{
+		FText Why;
+		const bool bCan = Sim->CanPickEventButton(i, Why);
+		const FString Label = FText::Format(E->Buttons[i].Label, E->Buttons[i].Cost).ToString();
+		DrawRect(bCan ? FLinearColor(1.0f, 1.0f, 1.0f, 0.12f) : FLinearColor(1.0f, 1.0f, 1.0f, 0.04f), X + Pad, BY, W - 2.0f * Pad, BtnH);
+		DrawLabel(bCan ? Label : FString::Printf(TEXT("%s   %s"), *Label, *Why.ToString()), X + Pad + 12.0f * S, BY + 9.0f * S, bCan ? ColText : ColMuted, Small, 1.05f * S);
+		if (bCan)
+		{
+			AddButton(X + Pad, BY, W - 2.0f * Pad, BtnH, [Sim, i]() { Sim->PickEventButton(i); });
+		}
+		BY += BtnH + BtnGap;
+	}
+	DrawLabel(TEXT("The game waits for your choice. M opens the Town Hall."), X + Pad, BY + 2.0f * S, ColMuted, Small, 0.9f * S);
 }
 
 void AWindwardHUD::DrawEndScreen(float S)

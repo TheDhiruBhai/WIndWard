@@ -137,6 +137,8 @@ private:
 	void DrawTownHallPanel(float S);
 	void DrawMilestonePanel(float S);
 	void DrawEndScreen(float S);
+	/** The card of the story event that waits for a choice. */
+	void DrawEventCard(float S);
 	void DrawConstruction(float S);
 	void DrawMetricTooltip(float S);
 
@@ -149,7 +151,8 @@ private:
 	int32 LastMonthPopulation = -1;
 	float LastMonthHappiness = -1.0f;
 	float OverlayPanelBottom = 0.0f;
-	void DrawWrapped(const FString& Text, float X, float Y, float MaxW, const FLinearColor& Color, float Scale, float LineH);
+	/** Returns the number of lines. */
+	int32 DrawWrapped(const FString& Text, float X, float Y, float MaxW, const FLinearColor& Color, float Scale, float LineH);
 	void DrawCard(float X, float Y, float W, float H, const FString& Label, const FString& Value, const FLinearColor& ValueColor,
 		float Bar, const FLinearColor& BarColor, float Target, int32 Stars, float S);
 	void DrawPanel(float X, float Y, float W, float H, const FLinearColor& Color);
@@ -183,5 +186,9 @@ private:
 	float DeltaSeconds = 0.0f;
 	/** True from the end of the game until a reset. */
 	bool bShowEndScreen = false;
+	/** An event card was open in the last frame. */
+	bool bHadEventCard = false;
+	/** Lines of text on the event card, counted while drawing. */
+	int32 EventTextLines = 3;
 	bool bBoundEvents = false;
 };

@@ -75,14 +75,43 @@ AWindwardSimulation::AWindwardSimulation()
 		P.Target = Target;
 		return P;
 	};
-	AddPromise(TEXT("NoBlackouts"), EWindwardPromiseRule::NoBlackouts, LOCTEXT("PromBlackouts", "No blackouts"), LOCTEXT("PromBlackoutsD", "Not one month with a blackout"));
-	AddPromise(TEXT("CutBills"), EWindwardPromiseRule::LowBills, LOCTEXT("PromBills", "Cut bills"), LOCTEXT("PromBillsD", "Final year: average bill {0}% of income or less"), 7.0f);
+	AddPromise(TEXT("NoBlackouts"), EWindwardPromiseRule::NoBlackouts, LOCTEXT("PromBlackouts", "No blackouts"), LOCTEXT("PromBlackoutsD", "Not one blackout, except by the boiler failure"));
+	AddPromise(TEXT("CutBills"), EWindwardPromiseRule::LowBills, LOCTEXT("PromBills", "Cut bills"), LOCTEXT("PromBillsD", "Final year: bill max {0}%, blackout months max {1}"), 7.0f).MaxBlackoutMonths = 3;
 	FWindwardPromiseInfo& KeepJobs = AddPromise(TEXT("KeepCoalJobs"), EWindwardPromiseRule::KeepCoalJobs, LOCTEXT("PromJobs", "Keep coal jobs until year 4"), LOCTEXT("PromJobsD", "The plant keeps {0} jobs for the first 3 years"), 80.0f);
 	KeepJobs.BeforeMonth = 37;
 	KeepJobs.NotWith = { TEXT("CloseCoal") };
 	AddPromise(TEXT("CleanPower"), EWindwardPromiseRule::CleanPower, LOCTEXT("PromClean", "{0}% clean power"), LOCTEXT("PromCleanD", "Average of the final year"), 50.0f);
-	AddPromise(TEXT("CloseCoal"), EWindwardPromiseRule::CloseCoal, LOCTEXT("PromCoal", "Close coal"), LOCTEXT("PromCoalD", "You close the plant, with no climate emergency"));
+	AddPromise(TEXT("CloseCoal"), EWindwardPromiseRule::CloseCoal, LOCTEXT("PromCoal", "Close coal"), LOCTEXT("PromCoalD", "You close the plant before a climate emergency does"));
 	AddPromise(TEXT("ProtectNorthRidge"), EWindwardPromiseRule::ProtectDistrict, LOCTEXT("PromRidge", "Protect North Ridge"), LOCTEXT("PromRidgeD", "No wind, solar or battery placed there")).District = 0;
+
+	auto AddEvent = [this](const TCHAR* Id, int32 Month, EWindwardEventType Type, const FText& Title, const FText& Text) -> FWindwardStoryEvent&
+	{
+		FWindwardStoryEvent& E = StoryEvents.AddDefaulted_GetRef();
+		E.Id = Id;
+		E.Month = Month;
+		E.Type = Type;
+		E.Title = Title;
+		E.Text = Text;
+		return E;
+	};
+	auto AddButton = [](FWindwardStoryEvent& E, const FText& Label, int32 Cost = 0, int32 Months = 0)
+	{
+		FWindwardEventButton& B = E.Buttons.AddDefaulted_GetRef();
+		B.Label = Label;
+		B.Cost = Cost;
+		B.Months = Months;
+	};
+	FWindwardStoryEvent& Boiler = AddEvent(TEXT("BoilerFailure"), 3, EWindwardEventType::BoilerFailure, LOCTEXT("EvBoiler", "Boiler failure"),
+		LOCTEXT("EvBoilerT", "A boiler at the coal plant has burst, and the plant can only make part of the power the town needs. Harbour Old Town goes dark first. A repair crew can have it running again next month. If you wait for spare parts, it takes three months."));
+	Boiler.Amount = 60.0f;
+	Boiler.District = 2;
+	AddButton(Boiler, LOCTEXT("EvBoilerRepair", "Repair, {0} coins"), 300, 1);
+	AddButton(Boiler, LOCTEXT("EvBoilerWait", "Wait"), 0, 3);
+	AddButton(AddEvent(TEXT("CalmForecast"), 19, EWindwardEventType::Message, LOCTEXT("EvForecast", "Weather forecast"),
+		LOCTEXT("EvForecastT", "Forecasters expect a long calm spell: hardly any wind for two months, starting next month. Turbines will make very little power.")),
+		LOCTEXT("EvOk", "OK"));
+	AddEvent(TEXT("CalmSpell"), 20, EWindwardEventType::CalmSpell, LOCTEXT("EvCalm", "Calm spell"),
+		LOCTEXT("EvCalmT", "The wind has died down, and it will stay calm for two months.")).Months = 2;
 
 #if WITH_EDITORONLY_DATA
 	// The simulation runs the whole city, so World Partition must never stream it out.
@@ -257,9 +286,14 @@ void AWindwardSimulation::StartNewGame()
 	Promises.Reset();
 	bChoosingPromises = false;
 	bTermStarted = false;
-	BlackoutMonthsTotal = 0;
+	PromiseBlackoutMonths = 0;
+	bMonthPromiseBlackout = false;
 	BillMonths.Reset();
 	DistrictsWithNewPower.Reset();
+	EventQueue.Reset();
+	ActiveEvents.Reset();
+	EventChoices.Reset();
+	bAnswerEvents = false;
 	bRetrainingOpen = false;
 	Retrained = 0;
 	MonthDemandKWh = 0.0f;
@@ -405,7 +439,7 @@ void AWindwardSimulation::Tick(float DeltaTime)
 	{
 		HourAccumulator += DeltaTime * Speed / SecondsPerGameHour;
 		int32 Steps = 0;
-		while (HourAccumulator >= 1.0f && Steps < 500 && !bGameOver)
+		while (HourAccumulator >= 1.0f && Steps < 500 && !bGameOver && !IsPaused())
 		{
 			HourAccumulator -= 1.0f;
 			StepHour();
@@ -450,6 +484,8 @@ void AWindwardSimulation::Tick(float DeltaTime)
 
 void AWindwardSimulation::AdvanceHours(int32 Hours)
 {
+	const TGuardValue<bool> Answer(bAnswerEvents, true);
+	AnswerEvents();
 	for (int32 i = 0; i < Hours && !bGameOver; ++i)
 	{
 		StepHour();
@@ -459,6 +495,8 @@ void AWindwardSimulation::AdvanceHours(int32 Hours)
 
 bool AWindwardSimulation::AdvanceToMonthEnd()
 {
+	const TGuardValue<bool> Answer(bAnswerEvents, true);
+	AnswerEvents();
 	const int64 MonthIndex = TotalHours / HoursPerMonth();
 	while (!bGameOver && TotalHours / HoursPerMonth() == MonthIndex)
 	{
@@ -1502,9 +1540,19 @@ EWindwardPromiseState AWindwardSimulation::JudgePromise(const FWindwardPromiseIn
 	switch (Info.Rule)
 	{
 	case EWindwardPromiseRule::NoBlackouts:
-		return BlackoutMonthsTotal > 0 ? EWindwardPromiseState::Broken : KeptSoFar;
+		return PromiseBlackoutMonths > 0 ? EWindwardPromiseState::Broken : KeptSoFar;
 	case EWindwardPromiseRule::LowBills:
 	{
+		// Without power there is no bill, so that must not count as cheap.
+		int32 DarkMonths = 0;
+		for (const bool bDarkMonth : BlackoutMonths)
+		{
+			DarkMonths += bDarkMonth ? 1 : 0;
+		}
+		if (bClimateEmergency || DarkMonths > Info.MaxBlackoutMonths)
+		{
+			return EWindwardPromiseState::Broken;
+		}
 		const float Bill = AverageBillOverYear();
 		return Bill >= 0.0f && Bill <= Info.Target ? KeptSoFar : NotYet;
 	}
@@ -1524,7 +1572,8 @@ EWindwardPromiseState AWindwardSimulation::JudgePromise(const FWindwardPromiseIn
 	case EWindwardPromiseRule::CleanPower:
 		return AverageCleanPercent(12) >= Info.Target ? KeptSoFar : NotYet;
 	case EWindwardPromiseRule::CloseCoal:
-		if (bClimateEmergency || Buildings.ContainsByPredicate([](const FWindwardBuilding& B) { return B.bForcedClosed; }))
+		// A climate emergency closes a plant that still runs by force. One the player already closed stays the player's.
+		if (Buildings.ContainsByPredicate([](const FWindwardBuilding& B) { return B.bForcedClosed; }))
 		{
 			return EWindwardPromiseState::Broken;
 		}
@@ -1692,6 +1741,125 @@ bool AWindwardSimulation::RunCampaign(int32 DistrictIndex)
 	return true;
 }
 
+// ============================================================ Story events
+
+const FWindwardActiveEvent* AWindwardSimulation::FindActiveEvent(EWindwardEventType Type) const
+{
+	return ActiveEvents.FindByPredicate([this, Type](const FWindwardActiveEvent& A) { return A.Type == Type && A.LastMonth >= CurrentLedger.Month; });
+}
+
+float AWindwardSimulation::GetCoalMaxKW(const FWindwardBuilding& Plant) const
+{
+	const FWindwardActiveEvent* Boiler = FindActiveEvent(EWindwardEventType::BoilerFailure);
+	return Boiler ? FMath::Clamp(Boiler->Amount, 0.0f, Plant.Data->MaxOutputKW) : Plant.Data->MaxOutputKW;
+}
+
+void AWindwardSimulation::StepEvents()
+{
+	const int32 Month = CurrentLedger.Month;
+	ActiveEvents.RemoveAll([Month](const FWindwardActiveEvent& A) { return A.LastMonth < Month; });
+	if (!bStoryEvents)
+	{
+		return;
+	}
+	for (int32 i = 0; i < StoryEvents.Num(); ++i)
+	{
+		const FWindwardStoryEvent& E = StoryEvents[i];
+		if (E.Month != Month)
+		{
+			continue;
+		}
+		bool bHasFreeButton = false;
+		for (int32 Button = 0; Button < FMath::Min(E.Buttons.Num(), MaxEventButtons); ++Button)
+		{
+			bHasFreeButton |= E.Buttons[Button].Cost <= 0;
+		}
+		if (bHasFreeButton)
+		{
+			EventQueue.Add(i);
+			UE_LOG(LogTemp, Display, TEXT("Windward event, month %d | %s: card"), Month, *E.Id.ToString());
+			continue;
+		}
+		if (E.Buttons.Num() > 0)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("Windward event %s has no free button, so it starts without a card."), *E.Id.ToString());
+		}
+		Say(*E.Title.ToString(), *E.Text.ToString(), NAME_None);
+		StartEvent(E, E.Months);
+	}
+	if (bAnswerEvents)
+	{
+		AnswerEvents();
+	}
+}
+
+void AWindwardSimulation::StartEvent(const FWindwardStoryEvent& Event, int32 Months)
+{
+	if (Event.Type == EWindwardEventType::Message)
+	{
+		return;
+	}
+	FWindwardActiveEvent& A = ActiveEvents.AddDefaulted_GetRef();
+	A.Type = Event.Type;
+	A.Title = Event.Title;
+	A.LastMonth = CurrentLedger.Month + FMath::Max(1, Months) - 1;
+	A.Amount = Event.Amount;
+	A.District = Event.District;
+	UE_LOG(LogTemp, Display, TEXT("Windward event, month %d | %s: until the end of month %d"), CurrentLedger.Month, *Event.Id.ToString(), A.LastMonth);
+}
+
+bool AWindwardSimulation::CanPickEventButton(int32 Button, FText& OutReason) const
+{
+	const FWindwardStoryEvent* E = GetOpenEvent();
+	if (!E || Button >= MaxEventButtons || !E->Buttons.IsValidIndex(Button))
+	{
+		OutReason = LOCTEXT("EventNoButton", "No such choice.");
+		return false;
+	}
+	const int32 Cost = E->Buttons[Button].Cost;
+	if (Cost > 0 && Metrics.Money < Cost)
+	{
+		OutReason = LOCTEXT("EventNoMoney", "Not enough money.");
+		return false;
+	}
+	OutReason = FText::GetEmpty();
+	return true;
+}
+
+bool AWindwardSimulation::PickEventButton(int32 Button)
+{
+	FText Reason;
+	if (!CanPickEventButton(Button, Reason))
+	{
+		UE_LOG(LogTemp, Display, TEXT("Windward event, month %d | button %d not picked: %s"), CurrentLedger.Month, Button + 1, *Reason.ToString());
+		return false;
+	}
+	const FWindwardStoryEvent& E = StoryEvents[EventQueue[0]];
+	EventQueue.RemoveAt(0);
+	const FWindwardEventButton& B = E.Buttons[Button];
+	UE_LOG(LogTemp, Display, TEXT("Windward event, month %d | %s: picked \"%s\""), CurrentLedger.Month, *E.Id.ToString(), *FText::Format(B.Label, B.Cost).ToString());
+	if (B.Cost > 0)
+	{
+		TrySpend(B.Cost, E.Id, E.Title);
+	}
+	StartEvent(E, B.Months > 0 ? B.Months : E.Months);
+	return true;
+}
+
+void AWindwardSimulation::AnswerEvents()
+{
+	while (const FWindwardStoryEvent* E = GetOpenEvent())
+	{
+		const int32* Planned = EventChoices.Find(E->Id);
+		if (PickEventButton(Planned ? *Planned : 0))
+		{
+			continue;
+		}
+		// Too expensive: every card has a free button.
+		PickEventButton(E->Buttons.IndexOfByPredicate([](const FWindwardEventButton& B) { return B.Cost <= 0; }));
+	}
+}
+
 // ============================================================ Simulation: hour
 
 void AWindwardSimulation::StepHour()
@@ -1706,6 +1874,11 @@ void AWindwardSimulation::StepHour()
 	{
 		const float R = NextWeatherRandom();
 		TodayWind = R < CalmDayChance ? EWindwardWind::Calm : R < 1.0f - StrongDayChance ? EWindwardWind::Medium : EWindwardWind::Strong;
+		if (FindActiveEvent(EWindwardEventType::CalmSpell))
+		{
+			// The random numbers are still drawn, so the months after the calm spell keep their wind.
+			TodayWind = EWindwardWind::Calm;
+		}
 
 		// Today's direction wobbles around the prevailing wind; the month's average sets the smoke plume.
 		TodayWindTowardDegrees = PrevailingWindTowardDegrees + (NextWeatherRandom() * 2.0f - 1.0f) * DailyWindWobbleDegrees;
@@ -1780,6 +1953,10 @@ void AWindwardSimulation::StepHour()
 
 	float TotDemand = 0, TotClean = 0, TotBatt = 0, TotCoal = 0, TotShort = 0, TotLightsOff = 0, TotWaste = 0, BattStored = 0, BattCap = 0;
 	bool bAnyBlackout = false;
+	/** A blackout that is not the boiler failure's fault. */
+	bool bOwnBlackout = false;
+	const FWindwardActiveEvent* Boiler = FindActiveEvent(EWindwardEventType::BoilerFailure);
+	auto GoesDarkFirst = [this, Boiler](const FWindwardBuilding& B) { return Boiler && GetDistrictAt(B.Origin) == Boiler->District; };
 
 	for (FNet& Net : Nets)
 	{
@@ -1828,10 +2005,12 @@ void AWindwardSimulation::StepHour()
 
 		// Coal fills whatever is still missing.
 		float FromCoal = 0.0f;
+		float LostToBoilerKW = 0.0f;
 		if (Net.Coal != INDEX_NONE && Remaining > 0.0f)
 		{
 			const FWindwardBuilding& Coal = Buildings[Net.Coal];
-			FromCoal = FMath::Min(Remaining, Coal.Data->MaxOutputKW);
+			FromCoal = FMath::Min(Remaining, GetCoalMaxKW(Coal));
+			LostToBoilerKW = FMath::Min(Remaining, Coal.Data->MaxOutputKW) - FromCoal;
 			Remaining -= FromCoal;
 			MonthCoalCO2 += FromCoal * Scale / 1000.0f * Coal.Data->CO2PerMWh;
 		}
@@ -1841,11 +2020,16 @@ void AWindwardSimulation::StepHour()
 		Remaining -= LightsOffKW;
 		TotLightsOff += LightsOffKW;
 
-		// Blackout: darken consumers furthest from power until demand fits supply.
+		// Blackout: darken consumers furthest from power until demand fits supply. In a boiler failure one district goes first.
 		float DarkKW = 0.0f;
 		if (Remaining > 0.01f)
 		{
-			Net.Consumers.Sort([this](int32 A, int32 B) { return Buildings[A].DistanceToSource > Buildings[B].DistanceToSource; });
+			const bool bBoilersFault = Remaining <= LostToBoilerKW + 0.01f;
+			Net.Consumers.Sort([this, &GoesDarkFirst](int32 A, int32 B)
+			{
+				const bool bFirstA = GoesDarkFirst(Buildings[A]), bFirstB = GoesDarkFirst(Buildings[B]);
+				return bFirstA != bFirstB ? bFirstA : Buildings[A].DistanceToSource > Buildings[B].DistanceToSource;
+			});
 			for (int32 CI : Net.Consumers)
 			{
 				if (DarkKW >= Remaining - 0.01f)
@@ -1857,7 +2041,9 @@ void AWindwardSimulation::StepHour()
 				++C.BlackoutHoursThisMonth;
 				DarkKW += UseNow(C);
 				// A blackout if its network has a source that falls short, or it lost power it once had.
-				bAnyBlackout |= C.bConnectedToPower || C.bEverPowered;
+				const bool bCounts = C.bConnectedToPower || C.bEverPowered;
+				bAnyBlackout |= bCounts;
+				bOwnBlackout |= bCounts && !bBoilersFault;
 			}
 			TotShort += Remaining;
 		}
@@ -1909,6 +2095,10 @@ void AWindwardSimulation::StepHour()
 	if (bAnyBlackout)
 	{
 		++MonthBlackoutHours;
+	}
+	if (bOwnBlackout)
+	{
+		bMonthPromiseBlackout = true;
 		Say(TEXT("Field note"), TEXT("The sun set and the wind dropped, so the lights went out. A battery stores spare daytime power for nights like this."), TEXT("FirstBlackout"));
 	}
 
@@ -1947,7 +2137,7 @@ void AWindwardSimulation::StepMonth()
 	}
 	LastMonthCO2Rate = MonthCoalCO2 * 12.0f;
 	BlackoutMonths.Add(MonthBlackoutHours > 0);
-	BlackoutMonthsTotal += MonthBlackoutHours > 0 ? 1 : 0;
+	PromiseBlackoutMonths += bMonthPromiseBlackout ? 1 : 0;
 	if (BlackoutMonths.Num() > 12)
 	{
 		BlackoutMonths.RemoveAt(0);
@@ -2134,6 +2324,7 @@ void AWindwardSimulation::StepMonth()
 	// ----- Reset the month -----
 	MonthDemandKWh = MonthUsedKWh = MonthCleanKWh = MonthCoalKWh = MonthCoalCO2 = MonthSoldKWh = MonthSales = 0.0f;
 	MonthBlackoutHours = 0;
+	bMonthPromiseBlackout = false;
 	for (FWindwardBuilding& B : Buildings)
 	{
 		B.BlackoutHoursThisMonth = 0;
@@ -2172,6 +2363,10 @@ void AWindwardSimulation::StepMonth()
 	}
 	OnMonthPassed.Broadcast(Metrics);
 	CheckGameEnd();
+	if (!bGameOver)
+	{
+		StepEvents();
+	}
 }
 
 void AWindwardSimulation::CloseEnergyBills()

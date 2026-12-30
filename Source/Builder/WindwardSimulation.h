@@ -509,13 +509,13 @@ enum class EWindwardPromiseRule : uint8
 {
 	/** Broken by the first month with a blackout. */
 	NoBlackouts,
-	/** The average energy bill of the last 12 months is Target % of income or less. */
+	/** The average energy bill of the last 12 months is Target % of income or less. A climate emergency or too many blackout months break it. */
 	LowBills,
 	/** Broken if the coal plant offers fewer than Target jobs before BeforeMonth. */
 	KeepCoalJobs,
 	/** At least Target % clean power over the last 12 months. */
 	CleanPower,
-	/** The player closes the coal plant. A forced closure or a climate emergency breaks it. */
+	/** The player closes the coal plant. A forced closure breaks it, also the one in a climate emergency. */
 	CloseCoal,
 	/** Broken by any wind, solar or battery building placed in District. */
 	ProtectDistrict
@@ -537,7 +537,7 @@ struct FWindwardPromiseInfo
 
 	/** Fixed name for code and test plans. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") FName Id;
-	/** Shown to the player. {0} is replaced by Target. */
+	/** Shown to the player. {0} is replaced by Target, and in Detail {1} by MaxBlackoutMonths. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") FText Title;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") FText Detail;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") EWindwardPromiseRule Rule = EWindwardPromiseRule::NoBlackouts;
@@ -545,6 +545,8 @@ struct FWindwardPromiseInfo
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") float Target = 0.0f;
 	/** KeepCoalJobs: kept once this month starts (1 = the first month of the game). */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") int32 BeforeMonth = 0;
+	/** LowBills: broken by more months with a blackout than this in the last 12. Shown as {1} in Detail. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") int32 MaxBlackoutMonths = 0;
 	/** ProtectDistrict: index in Districts. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") int32 District = 0;
 	/** Ids of promises that can't be picked together with this one. Naming it on one side is enough. */
@@ -602,6 +604,69 @@ struct FWindwardOppositionCause
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") FText Name;
 	/** True if it makes the opposition grow now. */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") bool bActive = false;
+};
+
+/** What a story event does while it lasts. */
+UENUM(BlueprintType)
+enum class EWindwardEventType : uint8
+{
+	/** Nothing: only its card or message. */
+	Message,
+	/** Coal plants make at most Amount kW, and buildings in District go dark first. */
+	BoilerFailure,
+	/** The wind is Calm. */
+	CalmSpell
+};
+
+/** One choice on an event's card. */
+USTRUCT(BlueprintType)
+struct FWindwardEventButton
+{
+	GENERATED_BODY()
+
+	/** {0} is replaced by the cost. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") FText Label;
+	/** Coins to pay. At least one button on a card must be free, or the player could get stuck. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward", meta = (ClampMin = "0")) int32 Cost = 0;
+	/** How many months the event lasts after this choice, counting the first one. 0 = the event's own Months. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward", meta = (ClampMin = "0")) int32 Months = 0;
+};
+
+/** One row of the event table. */
+USTRUCT(BlueprintType)
+struct FWindwardStoryEvent
+{
+	GENERATED_BODY()
+
+	/** Fixed name for code and test plans. Also the money line's key if a button costs money. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") FName Id;
+	/** Starts with this month (1 = the first month of the game, 2 = the earliest that works). 0 = never. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward", meta = (ClampMin = "0")) int32 Month = 0;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") EWindwardEventType Type = EWindwardEventType::Message;
+	/** How many months it lasts, counting the first one. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward", meta = (ClampMin = "1")) int32 Months = 1;
+	/** See Type. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") float Amount = 0.0f;
+	/** Index in Districts, see Type. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") int32 District = -1;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") FText Title;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") FText Text;
+	/** With buttons (up to 3) a card holds the clock until the player picks one. Without, it is a message. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") TArray<FWindwardEventButton> Buttons;
+};
+
+/** An event that is changing the town now. */
+USTRUCT(BlueprintType)
+struct FWindwardActiveEvent
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") EWindwardEventType Type = EWindwardEventType::Message;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") FText Title;
+	/** It stops when this month ends (1 = the first month of the game). */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 LastMonth = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") float Amount = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 District = -1;
 };
 
 /** A straight road the level designer places in the starting town. */
@@ -686,6 +751,14 @@ public:
 	/** Promises the player can make at the start of a game. Add a row to add a promise. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Politics")
 	TArray<FWindwardPromiseInfo> PromiseTable;
+
+	/** Things that happen in a set month. Add a row to add an event. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Story Events")
+	TArray<FWindwardStoryEvent> StoryEvents;
+
+	/** Off = none of the story events start. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Story Events")
+	bool bStoryEvents = true;
 
 	// ================= World size and terrain =================
 	/**
@@ -1402,7 +1475,7 @@ public:
 	void SetPaused(bool bInPaused) { bPaused = bInPaused; }
 
 	UFUNCTION(BlueprintPure, Category = "Windward|Time")
-	bool IsPaused() const { return bPaused || bChoosingPromises; }
+	bool IsPaused() const { return bPaused || bChoosingPromises || GetOpenEvent(); }
 
 	/** 1, 2, 4 or 8. */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Time")
@@ -1418,11 +1491,11 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Windward|Debug")
 	void ResetToStartingTown();
 
-	/** Runs the simulation forward instantly (testing and balancing). */
+	/** Runs the simulation forward instantly (testing and balancing). Event cards never stop it: see SetEventChoices. */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Time")
 	void AdvanceHours(int32 Hours);
 
-	/** Runs the simulation to the end of the current month. False if the game was already over. */
+	/** Runs the simulation to the end of the current month, answering event cards itself. False if the game was already over. */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Time")
 	bool AdvanceToMonthEnd();
 
@@ -1597,6 +1670,29 @@ public:
 	/** The figure a promise is checked against, e.g. "now 38%". Empty if it has none. */
 	UFUNCTION(BlueprintPure, Category = "Windward|Politics")
 	FText GetPromiseProgress(FName Id) const;
+
+	// ================= Story events =================
+	/** The event whose card waits for the player's choice, or null. It holds the clock. */
+	const FWindwardStoryEvent* GetOpenEvent() const { return EventQueue.Num() > 0 && StoryEvents.IsValidIndex(EventQueue[0]) ? &StoryEvents[EventQueue[0]] : nullptr; }
+
+	/** False if this button (0 = the first) of the open card can't be picked now; OutReason says why. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Story Events")
+	bool CanPickEventButton(int32 Button, FText& OutReason) const;
+
+	/** Pays for this button of the open card, starts the event and closes the card. */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Story Events")
+	bool PickEventButton(int32 Button);
+
+	/** Buttons (0 = the first) that AdvanceHours and AdvanceToMonthEnd pick, by event Id. They pick the first one for other events. Until the next new game. */
+	void SetEventChoices(const TMap<FName, int32>& Choices) { EventChoices = Choices; }
+
+	/** Events that are changing the town now. */
+	const TArray<FWindwardActiveEvent>& GetActiveEvents() const { return ActiveEvents; }
+
+	/** Most this coal plant can make now (kW). Less during a boiler failure. */
+	float GetCoalMaxKW(const FWindwardBuilding& Plant) const;
+
+	static constexpr int32 MaxEventButtons = 3;
 
 	/** Everything that can feed the opposition, and whether it does now. */
 	UFUNCTION(BlueprintPure, Category = "Windward|Politics")
@@ -1822,6 +1918,14 @@ private:
 	int32 CoalJobsNow(const FWindwardBuilding& B) const;
 	/** Fills in Result. The reason names the districts that were lost. */
 	void HoldElection();
+	/** Ends the events that are over and starts the ones of the month that begins now. Called once a month, last. */
+	void StepEvents();
+	/** Starts what the event does, for this many months. */
+	void StartEvent(const FWindwardStoryEvent& Event, int32 Months);
+	/** Picks a button on every open card, for test commands. */
+	void AnswerEvents();
+	/** The running event of this type, or null. */
+	const FWindwardActiveEvent* FindActiveEvent(EWindwardEventType Type) const;
 	/** Warns near the end of the carbon budget and closes coal for good when it runs out. */
 	void CheckCarbonBudget();
 	/** Counts months past the debt limit and shows the warnings. Called once a month. */
@@ -2065,12 +2169,24 @@ private:
 	/** No more promises in this game. */
 	UPROPERTY()
 	bool bTermStarted = false;
-	/** Months with a blackout since the start of the game. */
-	int32 BlackoutMonthsTotal = 0;
+	/** Months so far with a blackout that counts for the "No blackouts" promise: not one caused by the boiler failure. */
+	int32 PromiseBlackoutMonths = 0;
+	/** The same for the month being played. */
+	bool bMonthPromiseBlackout = false;
 	/** AverageBillPercent of the last 12 months, oldest first. -1 for a month without homes. */
 	TArray<float> BillMonths;
 	/** Districts where wind, solar or a battery was placed, also if it is gone again. */
 	TSet<int32> DistrictsWithNewPower;
+
+	/** Events with a card still to answer, as indexes in StoryEvents. The first one is on screen. */
+	UPROPERTY()
+	TArray<int32> EventQueue;
+	UPROPERTY()
+	TArray<FWindwardActiveEvent> ActiveEvents;
+	/** See SetEventChoices. */
+	TMap<FName, int32> EventChoices;
+	/** True while a test command runs the clock. */
+	bool bAnswerEvents = false;
 
 	UPROPERTY()
 	bool bRetrainingOpen = false;
