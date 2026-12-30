@@ -345,7 +345,7 @@ void AWindwardHUD::DrawHUD()
 	DrawWorldTexts(S);
 	DrawTopBar(S);
 	DrawToolbar(S);
-	DrawToasts(S);
+	DrawToasts(S, DrawMonthHint(S));
 	if (bShowWindDial)
 	{
 		DrawWindDial(S);
@@ -354,6 +354,7 @@ void AWindwardHUD::DrawHUD()
 	DrawDistrictNames(S);
 	DrawOverlayPanel(S);
 	DrawMilestonePanel(S);
+	DrawFieldNote(S);
 	DrawInspectPanel(S);
 	DrawHoverCard(S);
 	if (bShowGoalsPanel)
@@ -751,7 +752,7 @@ void AWindwardHUD::DrawHoverCard(float S)
 	}
 }
 
-void AWindwardHUD::DrawToasts(float S)
+void AWindwardHUD::DrawToasts(float S, float TopOffset)
 {
 	// Top centre, under the top bar, newest first. Long lines wrap onto a second line.
 	const double Now = GetWorld()->GetRealTimeSeconds();
@@ -759,7 +760,7 @@ void AWindwardHUD::DrawToasts(float S)
 	UFont* Small = GEngine->GetSmallFont();
 	const float W = 560.0f * S;
 	const float X = (Canvas->SizeX - W) * 0.5f;
-	float Y = 70.0f * S + 10.0f * S;
+	float Y = 70.0f * S + 10.0f * S + TopOffset;
 	for (int32 i = Toasts.Num() - 1; i >= 0; --i)
 	{
 		const FToast& T = Toasts[i];
@@ -866,14 +867,12 @@ static const TCHAR* OwnerName(EWindwardOwner Owner)
 	}
 }
 
-int32 AWindwardHUD::DrawWrapped(const FString& Text, float X, float Y, float MaxW, const FLinearColor& Color, float Scale, float LineH)
+TArray<FString> AWindwardHUD::WrapText(const FString& Text, float MaxW, float Scale)
 {
 	UFont* Font = GEngine->GetSmallFont();
-	TArray<FString> Words;
+	TArray<FString> Words, Lines;
 	Text.ParseIntoArray(Words, TEXT(" "));
 	FString Line;
-	float LY = Y;
-	int32 Lines = 0;
 	for (const FString& W : Words)
 	{
 		const FString Try = Line.IsEmpty() ? W : Line + TEXT(" ") + W;
@@ -881,9 +880,7 @@ int32 AWindwardHUD::DrawWrapped(const FString& Text, float X, float Y, float Max
 		GetTextSize(Try, TW, TH, Font, Scale);
 		if (TW > MaxW && !Line.IsEmpty())
 		{
-			DrawText(Line, Color, X, LY, Font, Scale);
-			LY += LineH;
-			++Lines;
+			Lines.Add(Line);
 			Line = W;
 		}
 		else
@@ -893,10 +890,64 @@ int32 AWindwardHUD::DrawWrapped(const FString& Text, float X, float Y, float Max
 	}
 	if (!Line.IsEmpty())
 	{
-		DrawText(Line, Color, X, LY, Font, Scale);
-		++Lines;
+		Lines.Add(Line);
 	}
 	return Lines;
+}
+
+int32 AWindwardHUD::DrawWrapped(const FString& Text, float X, float Y, float MaxW, const FLinearColor& Color, float Scale, float LineH)
+{
+	const TArray<FString> Lines = WrapText(Text, MaxW, Scale);
+	for (int32 i = 0; i < Lines.Num(); ++i)
+	{
+		DrawText(Lines[i], Color, X, Y + i * LineH, GEngine->GetSmallFont(), Scale);
+	}
+	return Lines.Num();
+}
+
+float AWindwardHUD::DrawMonthHint(float S)
+{
+	const FString Hint = bHideHints ? FString() : Simulation->GetMonthHint().ToString();
+	if (Hint.IsEmpty())
+	{
+		return 0.0f;
+	}
+	UFont* Small = GEngine->GetSmallFont();
+	float TW = 0.0f, TH = 0.0f;
+	GetTextSize(Hint, TW, TH, Small, S);
+	const float Pad = 12.0f * S, BtnW = 90.0f * S, H = 28.0f * S;
+	const float W = Pad + TW + Pad + BtnW, X = (Canvas->SizeX - W) * 0.5f, Y = 74.0f * S;
+	DrawPanel(X, Y, W, H, PanelColor);
+	DrawRect(AccentColor, X, Y, 3.0f * S, H);
+	DrawLabel(Hint, X + Pad, Y + 6.0f * S, ColText, Small, S);
+	DrawTextButton(TEXT("Hide hints"), X + W - BtnW, Y, BtnW, H, S, false, [this]() { bHideHints = true; });
+	return H + 4.0f * S;
+}
+
+void AWindwardHUD::DrawFieldNote(float S)
+{
+	const FWindwardFieldNote* Note = Simulation->GetOpenNote();
+	if (!Note || bShowEndScreen)
+	{
+		return;
+	}
+	UFont* Small = GEngine->GetSmallFont();
+	const float Pad = 14.0f * S, LineH = 18.0f * S, W = 340.0f * S;
+	const TArray<FString> Lines = WrapText(Note->Text.ToString(), W - 2.0f * Pad, S);
+	const float H = 52.0f * S + Lines.Num() * LineH + 28.0f * S;
+	// Above the toolbar, the building palette and its status line.
+	const float X = 16.0f * S, Y = Canvas->SizeY - 176.0f * S - H;
+	DrawCoverPanel(X, Y, W, H);
+	DrawRect(AccentColor, X, Y, W, 3.0f * S);
+	DrawLabel(TEXT("FIELD NOTE"), X + Pad, Y + 9.0f * S, AccentColor, Small, 0.9f * S);
+	DrawLabel(Note->Title.ToString(), X + Pad, Y + 25.0f * S, ColText, Small, 1.35f * S);
+	for (int32 i = 0; i < Lines.Num(); ++i)
+	{
+		DrawLabel(Lines[i], X + Pad, Y + 52.0f * S + i * LineH, ColText, Small, S);
+	}
+	DrawLabel(TEXT("Kept in the Town Hall (M), Notes tab."), X + Pad, Y + H - 22.0f * S, ColMuted, Small, 0.9f * S);
+	DrawLabel(TEXT("x"), X + W - 22.0f * S, Y + 8.0f * S, ColMuted, Small, 1.3f * S);
+	AddButton(X + W - 34.0f * S, Y + 3.0f * S, 32.0f * S, 32.0f * S, [this]() { Simulation->CloseNote(); });
 }
 
 void AWindwardHUD::DrawInspectPanel(float S)
@@ -1329,20 +1380,22 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	struct FRow { FString Label; FString Value; FLinearColor Color; FLinearColor LabelColor = ColText; };
 	/** Blocked = why the button can't be used now (empty = it can). Shown under the buttons. */
 	struct FAction { FString Label; TFunction<void()> OnClick; bool bActive = false; FString Blocked; };
-	/** To add a feature to this panel, add a section to a tab, or add rows and buttons to one below. A section's buttons share one line. bReasonOnButton = the buttons already say why they are blocked. */
-	struct FSection { FString Title; FString EmptyText; TArray<FRow> Rows; TArray<FAction> Actions; bool bReasonOnButton = false; };
+	/** To add a feature to this panel, add a section to a tab, or add rows and buttons to one below. A section's buttons share one line. bReasonOnButton = the buttons already say why they are blocked. Body = lines of plain text above the rows. */
+	struct FSection { FString Title; FString EmptyText; TArray<FRow> Rows; TArray<FAction> Actions; bool bReasonOnButton = false; TArray<FString> Body; };
 	/** Each tab has a left and a right column. To add a tab, add it to Tabs below; the tab buttons share the width. */
 	struct FTab { FString Name; TArray<FSection> Columns[2]; };
 	TArray<FTab> Tabs;
-	Tabs.SetNum(5);
+	Tabs.SetNum(6);
 	FTab& MoneyTab = Tabs[0];
 	FTab& FundingTab = Tabs[1];
 	FTab& DistrictTab = Tabs[2];
 	FTab& PoliticsTab = Tabs[GPoliticsTab];
 	FTab& EventsTab = Tabs[4];
+	FTab& NotesTab = Tabs[5];
 	MoneyTab.Name = TEXT("Money");
 	FundingTab.Name = TEXT("Funding");
 	DistrictTab.Name = TEXT("Districts");
+	NotesTab.Name = TEXT("Notes");
 	PoliticsTab.Name = TEXT("Politics");
 	EventsTab.Name = TEXT("Events");
 
@@ -1618,6 +1671,23 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	}
 	EventsTab.Columns[1].Add(Defences);
 
+	const float ColW = 388.0f * S;
+	for (const FWindwardNoteEntry& Entry : Sim->GetNotes())
+	{
+		if (Sim->FieldNotes.IsValidIndex(Entry.Row))
+		{
+			const FWindwardFieldNote& Note = Sim->FieldNotes[Entry.Row];
+			FSection Sec{ FString::Printf(TEXT("%s, %s"), *Note.Title.ToString(), *MonthLabel(Entry.Month)).ToUpper() };
+			Sec.Body = WrapText(Note.Text.ToString(), ColW, S);
+			// Left, right, left: oldest at the top.
+			NotesTab.Columns[NotesTab.Columns[0].Num() > NotesTab.Columns[1].Num() ? 1 : 0].Add(Sec);
+		}
+	}
+	if (NotesTab.Columns[0].Num() == 0)
+	{
+		NotesTab.Columns[0].Add({ TEXT("FIELD NOTES"), TEXT("None yet. They come as things happen in the town.") });
+	}
+
 	TownHallTab = FMath::Clamp(TownHallTab, 0, Tabs.Num() - 1);
 	const TArray<FSection>(&Columns)[2] = Tabs[TownHallTab].Columns;
 
@@ -1646,7 +1716,6 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 	};
 
 	const float Pad = 16.0f * S, HeadH = 24.0f * S, RowH = 20.0f * S, BtnH = 28.0f * S, SecGap = 12.0f * S, ColGap = 28.0f * S;
-	const float ColW = 388.0f * S;
 	const float PW = 2.0f * ColW + ColGap + 2.0f * Pad;
 	float ColumnsH = 0.0f;
 	// As tall as the tallest tab, so the tab buttons stay in place when you switch.
@@ -1657,7 +1726,7 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 			float H = 0.0f;
 			for (const FSection& Sec : Column)
 			{
-				H += HeadH + FMath::Max(1, Sec.Rows.Num()) * RowH + (Sec.Actions.Num() > 0 ? BtnH + 4.0f * S : 0.0f) + BlockedLines(Sec).Num() * RowH + SecGap;
+				H += HeadH + FMath::Max(1, Sec.Body.Num() + Sec.Rows.Num()) * RowH + (Sec.Actions.Num() > 0 ? BtnH + 4.0f * S : 0.0f) + BlockedLines(Sec).Num() * RowH + SecGap;
 			}
 			ColumnsH = FMath::Max(ColumnsH, H);
 		}
@@ -1701,7 +1770,12 @@ void AWindwardHUD::DrawTownHallPanel(float S)
 			DrawLabel(Sec.Title, X, Y, AccentColor, Small, 0.9f * S);
 			DrawRect(ColTrack, X, Y + 18.0f * S, ColW, 1.0f);
 			Y += HeadH;
-			if (Sec.Rows.Num() == 0)
+			for (const FString& Line : Sec.Body)
+			{
+				DrawLabel(Line, X, Y, ColText, Small, S);
+				Y += RowH;
+			}
+			if (Sec.Rows.Num() == 0 && Sec.Body.Num() == 0)
 			{
 				DrawLabel(Sec.EmptyText, X, Y, ColMuted, Small, S);
 				Y += RowH;

@@ -1252,6 +1252,8 @@ namespace
 		TArray<FName> Promises;
 		/** Button to pick (0 = the first) on the card of these story events. The others get the first button. */
 		TMap<FName, int32> EventChoices;
+		/** The others get the last button instead. */
+		bool bLastButton = false;
 	};
 
 	/** The plans WindwardEconTest can run. Add a plan or a step here. */
@@ -1286,7 +1288,8 @@ namespace
 		const TMap<FName, int32> Defences = { { FName(TEXT("FloodForecast")), 0 } };
 		const TMap<FName, int32> NoDefences = { { FName(TEXT("FloodForecast")), 1 } };
 		static const TArray<FEconPlan> Plans = {
-			{ TEXT("Nothing"), {} },
+			// The last button is the one that does nothing, so this plan buys nothing.
+			{ .Name = TEXT("Nothing"), .bLastButton = true },
 			{ TEXT("WindTest"), {
 				{ 1, EEconAction::PlaceAwayFromHomes, TEXT("DA_CommunityWind") },
 			}, 6000 },
@@ -1494,10 +1497,11 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed, co
 		Simulation->StartingMoney = Found->StartingMoney;
 	}
 	const TGuardValue<bool> EventsInThisRun(Simulation->bStoryEvents, Simulation->bStoryEvents && !bNoEvents);
+	const TGuardValue<bool> Test(Simulation->bTestCommandRuns, true);
 	ResetTown();
 	Simulation->StartingMoney = NormalStartingMoney;
 	StartTermWith(Found->Promises);
-	Simulation->SetEventChoices(Found->EventChoices);
+	Simulation->SetEventChoices(Found->EventChoices, Found->bLastButton);
 
 	const FIntPoint GridSize(GridManager->GridSizeX, GridManager->GridSizeY);
 	FString Csv = TEXT("Month,Wind,Money,Net,CleanPercent,CO2Total,DemandMWh,CoalMWh,CleanMWh,Happiness,Workers,Employed,People,BlackoutHours,SoldMWh,LoanOwed,EnergyPoorPercent,AverageBillPercent,JobsFossil,JobsIndustry,JobsConstruction,JobsCleanOps,JobsServices,Retrained,Support,Awareness,Approval,Opposition,SDG7,SDG9,SDG11,SDG13,Quotient\n");

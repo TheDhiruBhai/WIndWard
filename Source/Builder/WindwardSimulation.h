@@ -800,6 +800,57 @@ struct FWindwardStoryEvent
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") TArray<FWindwardEventButton> Buttons;
 };
 
+/** What makes a Field Note appear, the first time it happens in a game. */
+UENUM(BlueprintType)
+enum class EWindwardNoteTrigger : uint8
+{
+	/** The town is short of power and buildings go dark. Not through the boiler failure or the flood. */
+	Blackout,
+	/** The sun sets and there is a finished solar building or a home with rooftop solar. */
+	SolarSunset,
+	/** A network with users makes more clean power than it can use or store. */
+	WastedPower,
+	/** A battery is full. */
+	BatteryFull,
+	/** The player changes the power price. */
+	PriceChange,
+	/** More than Amount percent of homes are energy poor at a month end. */
+	EnergyPoor,
+	/** A building with community shares is placed. */
+	CommunityShares,
+	/** The closing of the coal plant is announced. */
+	CoalAnnounced,
+	/** Amount percent of the carbon budget is used. */
+	CarbonBudget,
+	/** The Events tab lists a flood as coming. */
+	FloodForecast
+};
+
+/** One row of the Field Note table. */
+USTRUCT(BlueprintType)
+struct FWindwardFieldNote
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") EWindwardNoteTrigger Trigger = EWindwardNoteTrigger::Blackout;
+	/** Percent. Only for EnergyPoor and CarbonBudget. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward", meta = (ClampMin = "0", ClampMax = "100")) float Amount = 0.0f;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward") FText Title;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward", meta = (MultiLine = "true")) FText Text;
+};
+
+/** A Field Note the player got in this game. */
+USTRUCT(BlueprintType)
+struct FWindwardNoteEntry
+{
+	GENERATED_BODY()
+
+	/** Row in FieldNotes. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 Row = 0;
+	/** Month of the game, counted from 1. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 Month = 0;
+};
+
 /** A straight road the level designer places in the starting town. */
 USTRUCT(BlueprintType)
 struct FWindwardRoadSegment
@@ -906,6 +957,21 @@ public:
 	/** Off = none of the story events start. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Story Events")
 	bool bStoryEvents = true;
+
+	/** Short lessons, each shown once a game when its trigger first happens. Add a row to add a note. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Field Notes")
+	TArray<FWindwardFieldNote> FieldNotes;
+
+	/** For testing: also give notes while a test command moves the clock. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Field Notes")
+	bool bNotesInTestCommands = false;
+
+	/** One line under the top bar for each of the first months of a game, starting with month 1. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Windward|Field Notes", meta = (MultiLine = "true"))
+	TArray<FText> MonthHints;
+
+	/** True while a test command plays the game. No Field Notes then, unless bNotesInTestCommands is on. */
+	bool bTestCommandRuns = false;
 
 	// ================= World size and terrain =================
 	/**
@@ -1990,8 +2056,26 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Windward|Story Events")
 	bool PickEventButton(int32 Button);
 
-	/** Buttons (0 = the first) that AdvanceHours and AdvanceToMonthEnd pick, by event Id. They pick the first one for other events. Until the next new game. */
-	void SetEventChoices(const TMap<FName, int32>& Choices) { EventChoices = Choices; }
+	/**
+	 * Buttons (0 = the first) that AdvanceHours and AdvanceToMonthEnd pick, by event Id. For other events they pick the first one,
+	 * or the last one with bLastForOthers. Until the next new game.
+	 */
+	void SetEventChoices(const TMap<FName, int32>& Choices, bool bLastForOthers = false) { EventChoices = Choices; bPickLastButton = bLastForOthers; }
+
+	// ================= Field Notes and hints =================
+	/** The notes of this game, oldest first. */
+	const TArray<FWindwardNoteEntry>& GetNotes() const { return Notes; }
+
+	/** The note whose card is on screen, or null. The next one follows when it is closed. It never holds the clock. */
+	const FWindwardFieldNote* GetOpenNote() const { return Notes.IsValidIndex(NotesClosed) && FieldNotes.IsValidIndex(Notes[NotesClosed].Row) ? &FieldNotes[Notes[NotesClosed].Row] : nullptr; }
+
+	/** Closes the card on screen. The note stays in GetNotes(). */
+	UFUNCTION(BlueprintCallable, Category = "Windward|Field Notes")
+	void CloseNote();
+
+	/** The hint for this month, or empty. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Field Notes")
+	FText GetMonthHint() const;
 
 	/** Events that are changing the town now. */
 	const TArray<FWindwardActiveEvent>& GetActiveEvents() const { return ActiveEvents; }
@@ -2262,6 +2346,8 @@ private:
 	void HoldElection();
 	/** Ends the events that are over and starts the ones of the month that begins now. Called once a month, last. */
 	void StepEvents();
+	/** Gives every note with this trigger that the player does not have yet. Value is compared with the row's Amount. */
+	void GiveNotes(EWindwardNoteTrigger Trigger, float Value = MAX_flt);
 	/** Starts what the event does, for this many months. */
 	void StartEvent(const FWindwardStoryEvent& Event, int32 Months);
 	/** Picks a button on every open card, for test commands. */
@@ -2548,6 +2634,12 @@ private:
 	TArray<FWindwardActiveEvent> ActiveEvents;
 	/** See SetEventChoices. */
 	TMap<FName, int32> EventChoices;
+	bool bPickLastButton = false;
+	UPROPERTY()
+	TArray<FWindwardNoteEntry> Notes;
+	/** How many of Notes the player has closed. The next one is on screen. */
+	UPROPERTY()
+	int32 NotesClosed = 0;
 	/** Hour the flood defences are finished. -1 = not bought. */
 	UPROPERTY()
 	int64 DefencesReadyAtHour = -1;

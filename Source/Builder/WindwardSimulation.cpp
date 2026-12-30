@@ -133,6 +133,43 @@ AWindwardSimulation::AWindwardSimulation()
 	Fuel.Amount = 0.25f;
 	Fuel.Months = 12;
 
+	auto AddNote = [this](EWindwardNoteTrigger Trigger, const FText& Title, const FText& Text, float Amount = 0.0f)
+	{
+		FWindwardFieldNote& N = FieldNotes.AddDefaulted_GetRef();
+		N.Trigger = Trigger;
+		N.Title = Title;
+		N.Text = Text;
+		N.Amount = Amount;
+	};
+	AddNote(EWindwardNoteTrigger::Blackout, LOCTEXT("NoteLights", "Lights out"),
+		LOCTEXT("NoteLightsT", "Demand was higher than supply, so the buildings furthest from the power source went dark. Add wind or a battery, or keep coal as backup."));
+	AddNote(EWindwardNoteTrigger::SolarSunset, LOCTEXT("NoteSunset", "After sunset"),
+		LOCTEXT("NoteSunsetT", "Solar makes nothing at night, just as the lights come on. Wind or a charged battery has to fill the gap."));
+	AddNote(EWindwardNoteTrigger::WastedPower, LOCTEXT("NoteSpare", "Spare power"),
+		LOCTEXT("NoteSpareT", "You made more clean power than the town could use. A battery stores it for the evening. El Hierro, in the Canary Islands, stores spare wind by pumping water uphill."));
+	AddNote(EWindwardNoteTrigger::BatteryFull, LOCTEXT("NoteFull", "Battery full"),
+		LOCTEXT("NoteFullT", "One full battery can cover a calm night, but not a long calm spell. That takes more storage or a second source."));
+	AddNote(EWindwardNoteTrigger::PriceChange, LOCTEXT("NotePrices", "Power prices"),
+		LOCTEXT("NotePricesT", "A higher price earns the town more but raises every bill. A lower price does the opposite. Voters notice both."));
+	AddNote(EWindwardNoteTrigger::EnergyPoor, LOCTEXT("NotePoverty", "Energy poverty"),
+		LOCTEXT("NotePovertyT", "Homes that spend over 10% of their income on energy are energy poor. Insulation cuts the bill for good."), 20.0f);
+	AddNote(EWindwardNoteTrigger::CommunityShares, LOCTEXT("NoteShares", "Shared ownership"),
+		LOCTEXT("NoteSharesT", "When residents own part of a turbine, they earn from it and back it. Local ownership helped Sams\u00F8, in Denmark, win support for wind power."));
+	AddNote(EWindwardNoteTrigger::CoalAnnounced, LOCTEXT("NoteCoal", "Closing coal fairly"),
+		LOCTEXT("NoteCoalT", "Closing the plant ends 80 jobs. Announce early, retrain workers and bring in new work. The UK announced its coal phase-out in 2015 and closed its last plant in 2024."));
+	AddNote(EWindwardNoteTrigger::CarbonBudget, LOCTEXT("NoteBudget", "Half the budget"),
+		LOCTEXT("NoteBudgetT", "A carbon budget counts the total, so cutting early saves more than cutting late."), 50.0f);
+	AddNote(EWindwardNoteTrigger::FloodForecast, LOCTEXT("NoteFlood", "Plan for floods"),
+		LOCTEXT("NoteFloodT", "Defences cost 1,000 coins. Flood repairs cost 2,000. Preparing is cheaper than repairing."));
+	MonthHints = {
+		LOCTEXT("Hint1", "Click the coal plant. It makes all your power and all your smoke."),
+		LOCTEXT("Hint2", "Point at Power now. Demand jumps when the evening lights come on."),
+		LOCTEXT("Hint3", "Repairing the boiler costs 300 coins. Waiting means 3 months of power cuts."),
+		LOCTEXT("Hint4", "Press M and open Funding. A green loan can pay for your first turbine."),
+		LOCTEXT("Hint5", "The grant needs Awareness of 35. Run information campaigns in the Districts tab."),
+		LOCTEXT("Hint6", "The Clean Islands Grant is open. You need 600 coins, Support of 45 and Awareness of 35."),
+	};
+
 #if WITH_EDITORONLY_DATA
 	// The simulation runs the whole city, so World Partition must never stream it out.
 	bIsSpatiallyLoaded = false;
@@ -316,6 +353,9 @@ void AWindwardSimulation::StartNewGame()
 	EventQueue.Reset();
 	ActiveEvents.Reset();
 	EventChoices.Reset();
+	bPickLastButton = false;
+	Notes.Reset();
+	NotesClosed = 0;
 	bAnswerEvents = false;
 	DefencesReadyAtHour = -1;
 	bFlooded = false;
@@ -539,6 +579,7 @@ void AWindwardSimulation::Tick(float DeltaTime)
 int32 AWindwardSimulation::AdvanceHours(int32 Hours)
 {
 	const TGuardValue<bool> Answer(bAnswerEvents, FApp::IsUnattended());
+	const TGuardValue<bool> Test(bTestCommandRuns, true);
 	if (bAnswerEvents)
 	{
 		AnswerEvents();
@@ -556,6 +597,7 @@ int32 AWindwardSimulation::AdvanceHours(int32 Hours)
 bool AWindwardSimulation::AdvanceToMonthEnd()
 {
 	const TGuardValue<bool> Answer(bAnswerEvents, true);
+	const TGuardValue<bool> Test(bTestCommandRuns, true);
 	AnswerEvents();
 	const int64 MonthIndex = TotalHours / HoursPerMonth();
 	while (!bGameOver && TotalHours / HoursPerMonth() == MonthIndex)
@@ -750,6 +792,7 @@ int32 AWindwardSimulation::PlaceBuilding(UWindwardBuildingData* Data, FIntPoint 
 	if (bPlayerBuilt && ForOwner == EWindwardOwner::Community)
 	{
 		AddSupport(Origin, SharesSupport, LOCTEXT("SupportShares", "Community shares"));
+		GiveNotes(EWindwardNoteTrigger::CommunityShares);
 	}
 	else if (bPlayerBuilt && ForOwner == EWindwardOwner::Developer)
 	{
@@ -1096,6 +1139,7 @@ bool AWindwardSimulation::SetCoalStage(int32 BuildingId, EWindwardCoalStage NewS
 		B->CoalStage = NewStage;
 		B->CoalAnnouncedMonth = CurrentLedger.Month;
 		AddSupport(B->Origin, CoalAnnounceSupport, LOCTEXT("SupportCoalAnnounced", "Coal closure announced"));
+		GiveNotes(EWindwardNoteTrigger::CoalAnnounced);
 		break;
 	case EWindwardCoalStage::BackupOnly:
 		B->CoalStage = NewStage;
@@ -1859,6 +1903,10 @@ void AWindwardSimulation::StepEvents()
 		}
 		StartEvent(E, E.Months);
 	}
+	if (const FWindwardStoryEvent* Flood = GetComingFlood(); Flood && IsEventForecast(*Flood))
+	{
+		GiveNotes(EWindwardNoteTrigger::FloodForecast);
+	}
 	if (bAnswerEvents)
 	{
 		AnswerEvents();
@@ -1962,13 +2010,42 @@ void AWindwardSimulation::AnswerEvents()
 	while (const FWindwardStoryEvent* E = GetOpenEvent())
 	{
 		const int32* Planned = EventChoices.Find(E->Id);
-		if (PickEventButton(Planned ? *Planned : 0))
+		const int32 Default = bPickLastButton ? FMath::Min(E->Buttons.Num(), MaxEventButtons) - 1 : 0;
+		if (PickEventButton(Planned ? *Planned : Default))
 		{
 			continue;
 		}
 		// Too expensive: every card has a free button.
 		PickEventButton(E->Buttons.IndexOfByPredicate([this](const FWindwardEventButton& B) { return GetEventButtonCost(B) <= 0; }));
 	}
+}
+
+void AWindwardSimulation::GiveNotes(EWindwardNoteTrigger Trigger, float Value)
+{
+	if (bGameOver || (bTestCommandRuns && !bNotesInTestCommands))
+	{
+		return;
+	}
+	for (int32 i = 0; i < FieldNotes.Num(); ++i)
+	{
+		const FWindwardFieldNote& N = FieldNotes[i];
+		if (N.Trigger == Trigger && Value > N.Amount && !Notes.ContainsByPredicate([i](const FWindwardNoteEntry& Entry) { return Entry.Row == i; }))
+		{
+			Notes.Add({ i, CurrentLedger.Month });
+			UE_LOG(LogTemp, Display, TEXT("Windward field note, month %d, hour %d | %s"), CurrentLedger.Month, static_cast<int32>(TotalHours % 24), *N.Title.ToString());
+		}
+	}
+}
+
+void AWindwardSimulation::CloseNote()
+{
+	NotesClosed = FMath::Min(NotesClosed + 1, Notes.Num());
+}
+
+FText AWindwardSimulation::GetMonthHint() const
+{
+	const int32 Index = CurrentLedger.Month - 1;
+	return !bGameOver && !bChoosingPromises && MonthHints.IsValidIndex(Index) ? MonthHints[Index] : FText::GetEmpty();
 }
 
 bool AWindwardSimulation::IsEventForecast(const FWindwardStoryEvent& Event) const
@@ -2087,6 +2164,12 @@ void AWindwardSimulation::StepHour()
 		++MonthWindDays;
 	}
 
+	if (!IsDaylight(Hour) && IsDaylight((Hour + 23) % 24) && Buildings.ContainsByPredicate([](const FWindwardBuilding& B)
+		{ return B.bRooftopSolar || (B.Data->Role == EWindwardRole::Solar && B.IsBuilt()); }))
+	{
+		GiveNotes(EWindwardNoteTrigger::SolarSunset);
+	}
+
 	const float Sun = IsDaylight(Hour) ? SolarDaylightFactor : 0.0f;
 	const float WindF = WindFactor();
 	const bool bEvening = IsEvening(Hour);
@@ -2199,8 +2282,16 @@ void AWindwardSimulation::StepHour()
 				Bat.DeveloperChargeKWh += Put * Eff * DeveloperShare;
 				Spare -= Put;
 			}
+			if (Bat.BatteryChargeKWh >= Spec.CapacityKWh - 0.01f)
+			{
+				GiveNotes(EWindwardNoteTrigger::BatteryFull);
+			}
 		}
 		TotWaste += FMath::Max(0.0f, Spare);
+		if (Spare > 0.01f && Net.Demand > 0.0f)
+		{
+			GiveNotes(EWindwardNoteTrigger::WastedPower);
+		}
 
 		// Batteries cover the gap first.
 		float FromBatt = 0.0f;
@@ -2320,7 +2411,7 @@ void AWindwardSimulation::StepHour()
 	bMonthPromiseBlackout |= bOwnBlackout || bFloodBlackout;
 	if (bOwnBlackout)
 	{
-		Say(TEXT("Field note"), TEXT("The sun set and the wind dropped, so the lights went out. A battery stores spare daytime power for nights like this."), TEXT("FirstBlackout"));
+		GiveNotes(EWindwardNoteTrigger::Blackout);
 	}
 
 	// Wanted but not delivered.
@@ -2628,6 +2719,7 @@ void AWindwardSimulation::CloseEnergyBills()
 	}
 	Metrics.EnergyPoorPercent = Households > 0 ? 100.0f * Poor / Households : 0.0f;
 	Metrics.AverageBillPercent = Households > 0 ? PercentSum / Households : 0.0f;
+	GiveNotes(EWindwardNoteTrigger::EnergyPoor, Metrics.EnergyPoorPercent);
 	BillMonths.Add(Households > 0 ? Metrics.AverageBillPercent : -1.0f);
 	if (BillMonths.Num() > 12)
 	{
@@ -3307,6 +3399,7 @@ void AWindwardSimulation::CheckCarbonBudget()
 	{
 		return;
 	}
+	GiveNotes(EWindwardNoteTrigger::CarbonBudget, 100.0f * Metrics.CO2UsedTonnes / Metrics.CarbonBudgetTonnes);
 	if (Metrics.CO2UsedTonnes < Metrics.CarbonBudgetTonnes)
 	{
 		if (Metrics.CO2UsedTonnes >= Metrics.CarbonBudgetTonnes * CarbonWarningAtBudgetShare)
@@ -3830,6 +3923,10 @@ float AWindwardSimulation::NextWeatherRandom()
 
 void AWindwardSimulation::SetTariff(EWindwardTariff NewTariff)
 {
+	if (NewTariff != Tariff)
+	{
+		GiveNotes(EWindwardNoteTrigger::PriceChange);
+	}
 	Tariff = NewTariff;
 }
 

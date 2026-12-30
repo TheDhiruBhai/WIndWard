@@ -34,7 +34,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|UI")
 	bool bShowTownHallPanel = false;
 
-	/** Open tab of the Town Hall panel, counted from 0 (Money, Funding, Districts, Politics, Events). */
+	/** Open tab of the Town Hall panel, counted from 0 (Money, Funding, Districts, Politics, Events, Notes). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|UI", meta = (ClampMin = "0"))
 	int32 TownHallTab = 0;
 
@@ -133,7 +133,8 @@ private:
 	void DrawTopBar(float S);
 	void DrawToolbar(float S);
 	void DrawHoverCard(float S);
-	void DrawToasts(float S);
+	/** TopOffset = room to leave under the top bar. */
+	void DrawToasts(float S, float TopOffset);
 	void DrawWindDial(float S);
 	void DrawInspectPanel(float S);
 	void DrawOverlayPanel(float S);
@@ -145,6 +146,10 @@ private:
 	void DrawEndScreen(float S);
 	/** The card after a finished year. */
 	void DrawYearCard(float S);
+	/** The line for this month under the top bar, in the first months. Returns the height it takes. */
+	float DrawMonthHint(float S);
+	/** The open Field Note, bottom left. The game goes on behind it. */
+	void DrawFieldNote(float S);
 	/** The card of the story event that waits for a choice. */
 	void DrawEventCard(float S);
 	void DrawConstruction(float S);
@@ -157,6 +162,8 @@ private:
 	TArray<TPair<FBox2D, FString>> CardTips;
 	TSet<int32> UnderConstruction;
 	float OverlayPanelBottom = 0.0f;
+	/** Breaks the text between words into lines of at most MaxW. */
+	TArray<FString> WrapText(const FString& Text, float MaxW, float Scale);
 	/** Returns the number of lines. */
 	int32 DrawWrapped(const FString& Text, float X, float Y, float MaxW, const FLinearColor& Color, float Scale, float LineH);
 	void DrawCard(float X, float Y, float W, float H, const FString& Label, const FString& Value, const FLinearColor& ValueColor,
@@ -197,6 +204,8 @@ private:
 	float DeltaSeconds = 0.0f;
 	/** True from the end of the game until a reset, or until the player chooses to keep looking. */
 	bool bShowEndScreen = false;
+	/** The player pressed "Hide hints". Stays on after a new game, until the level is loaded again. */
+	bool bHideHints = false;
 	/** A yearly or event card was open in the last frame. */
 	bool bHadCard = false;
 	/** Lines of text on the event card, counted while drawing. */
