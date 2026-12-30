@@ -20,6 +20,8 @@ namespace
 	const FLinearColor ColGood(0.40f, 0.86f, 0.52f, 1.0f);
 	const FLinearColor ColWarn(0.98f, 0.76f, 0.30f, 1.0f);
 	const FLinearColor ColBad(0.97f, 0.42f, 0.36f, 1.0f);
+	/** Goal scores and the Quotient. */
+	const FLinearColor ColScore(1.0f, 0.82f, 0.30f, 1.0f);
 	const FLinearColor ColTrack(1.0f, 1.0f, 1.0f, 0.10f);
 
 	FLinearColor Grade(float Value, float Target)
@@ -227,16 +229,6 @@ void AWindwardHUD::DrawLabel(const FString& Text, float X, float Y, const FLinea
 	DrawText(Text, Color, X, Y, Font, Scale);
 }
 
-void AWindwardHUD::DrawStars(float X, float Y, int32 Stars, float S)
-{
-	const float Size = 7.0f * S;
-	for (int32 i = 0; i < 3; ++i)
-	{
-		const float SX = X + i * (Size + 4.0f * S);
-		DrawRect(i < Stars ? FLinearColor(1.0f, 0.82f, 0.30f, 1.0f) : FLinearColor(1.0f, 1.0f, 1.0f, 0.15f), SX, Y, Size, Size);
-	}
-}
-
 void AWindwardHUD::AddButton(float X, float Y, float W, float H, TFunction<void()> OnClick)
 {
 	FButton B;
@@ -247,15 +239,18 @@ void AWindwardHUD::AddButton(float X, float Y, float W, float H, TFunction<void(
 }
 
 void AWindwardHUD::DrawCard(float X, float Y, float W, float H, const FString& Label, const FString& Value, const FLinearColor& ValueColor,
-	float Bar, const FLinearColor& BarColor, float Target, int32 Stars, float S)
+	float Bar, const FLinearColor& BarColor, float Target, float Score, float S)
 {
 	UFont* Small = GEngine->GetSmallFont();
 	DrawRect(FLinearColor(1.0f, 1.0f, 1.0f, 0.05f), X, Y, W, H);
 	DrawLabel(Label, X + 10.0f * S, Y + 6.0f * S, ColMuted, Small, 1.0f * S);
 	DrawLabel(Value, X + 10.0f * S, Y + 20.0f * S, ValueColor, Small, 1.6f * S);
-	if (Stars >= 0)
+	if (Score >= 0.0f)
 	{
-		DrawStars(X + W - 42.0f * S, Y + 28.0f * S, Stars, S);
+		const FString Text = FString::Printf(TEXT("%.0f"), Score);
+		float TW = 0.0f, TH = 0.0f;
+		GetTextSize(Text, TW, TH, Small, 1.3f * S);
+		DrawLabel(Text, X + W - 10.0f * S - TW, Y + 23.0f * S, ColScore, Small, 1.3f * S);
 	}
 	if (Bar >= 0.0f)
 	{
@@ -347,8 +342,7 @@ void AWindwardHUD::DrawHUD()
 void AWindwardHUD::DrawTopBar(float S)
 {
 	const FWindwardMetrics M = Simulation->GetMetrics();
-	int32 G7 = 0, G9 = 0, G11 = 0, G13 = 0;
-	Simulation->GetGoalStars(G7, G9, G11, G13);
+	const FWindwardScores Scores = Simulation->GetScores();
 	UFont* Small = GEngine->GetSmallFont();
 
 	const float H = 70.0f * S;
@@ -380,35 +374,35 @@ void AWindwardHUD::DrawTopBar(float S)
 
 	const int32 Money = FMath::RoundToInt(Roll(TEXT("Money"), static_cast<float>(M.Money)));
 	DrawCard(X, CY, CW, CH, FString::Printf(TEXT("MONEY   %+d/mo"), M.LastMonthNet), Thousands(Money),
-		M.Money >= 0 ? ColText : ColBad, -1.0f, ColText, 0.0f, -1, S);
+		M.Money >= 0 ? ColText : ColBad, -1.0f, ColText, 0.0f, -1.0f, S);
 	AddButton(X, CY, CW, CH, [this]() { ToggleTownHallPanel(); });
 	Tip(X, CW, TEXT("Money. Income: electricity sales, taxes from employed workers, and industry. Costs: coal fuel (rises every year), upkeep, loan payments and dividends on community shares. Blackouts cut sales and industry income. Click or press M for the Town Hall: power price, loan and grant."));
 	X += CW + Gap;
 
 	const int32 People = FMath::RoundToInt(Roll(TEXT("People"), static_cast<float>(M.Population)));
-	DrawCard(X, CY, CW, CH, TEXT("PEOPLE"), Thousands(People), ColText, -1.0f, ColText, 0.0f, -1, S);
+	DrawCard(X, CY, CW, CH, TEXT("PEOPLE"), Thousands(People), ColText, -1.0f, ColText, 0.0f, -1.0f, S);
 	Tip(X, CW, TEXT("People. Homes grow in zones when the town is happy and has jobs. Families leave very unhappy homes; a happy town fills empty ones."));
 	X += CW + Gap;
 
 	const float Happy = Roll(TEXT("Happy"), M.Happiness);
 	DrawCard(X, CY, CW, CH, TEXT("SDG 11  HAPPINESS"), FString::Printf(TEXT("%.0f"), Happy), Grade(Happy, Simulation->HappinessTarget),
-		Happy / 100.0f, Grade(Happy, Simulation->HappinessTarget), Simulation->HappinessTarget / 100.0f, G11, S);
+		Happy / 100.0f, Grade(Happy, Simulation->HappinessTarget), Simulation->HappinessTarget / 100.0f, Scores.GetGoal(11), S);
 	AddButton(X, CY, CW, CH, [this]() { ToggleGoalsPanel(); });
-	Tip(X, CW, TEXT("SDG 11 Happiness. Up: parks, a busy market, insulation, pride in clean power. Down: smoke, noise, blackouts, high energy bills, too few jobs, a carbon budget running out."));
+	Tip(X, CW, TEXT("SDG 11 Happiness. Up: parks, a busy market, insulation, pride in clean power. Down: smoke, noise, blackouts, high energy bills, too few jobs, a carbon budget running out. Yellow: the goal's score (0 to 100) at the last month end. Click for its parts."));
 	X += CW + Gap;
 
 	const float Clean = Roll(TEXT("Clean"), M.CleanPowerPercent);
 	DrawCard(X, CY, CW, CH, TEXT("SDG 7  CLEAN POWER"), FString::Printf(TEXT("%.0f%%"), Clean), Grade(Clean, Simulation->CleanPowerTarget),
-		Clean / 100.0f, Grade(Clean, Simulation->CleanPowerTarget), Simulation->CleanPowerTarget / 100.0f, G7, S);
+		Clean / 100.0f, Grade(Clean, Simulation->CleanPowerTarget), Simulation->CleanPowerTarget / 100.0f, Scores.GetGoal(7), S);
 	AddButton(X, CY, CW, CH, [this]() { ToggleGoalsPanel(); });
-	Tip(X, CW, TEXT("SDG 7 Clean power: share of this month's power from sun, wind and batteries. Raises happiness, cuts coal fuel costs and CO2."));
+	Tip(X, CW, TEXT("SDG 7 Clean power: share of this month's power from sun, wind and batteries. Raises happiness, cuts coal fuel costs and CO2. Yellow: the goal's score (0 to 100) at the last month end. Click for its parts."));
 	X += CW + Gap;
 
 	const float Jobs = Roll(TEXT("Jobs"), M.JobsPercent);
 	DrawCard(X, CY, CW, CH, TEXT("SDG 9  JOBS"), FString::Printf(TEXT("%.0f%%"), Jobs), Grade(Jobs, Simulation->JobsTarget),
-		Jobs / 100.0f, Grade(Jobs, Simulation->JobsTarget), Simulation->JobsTarget / 100.0f, G9, S);
+		Jobs / 100.0f, Grade(Jobs, Simulation->JobsTarget), Simulation->JobsTarget / 100.0f, Scores.GetGoal(9), S);
 	AddButton(X, CY, CW, CH, [this]() { ToggleGoalsPanel(); });
-	Tip(X, CW, FString::Printf(TEXT("SDG 9 Jobs: %d of %d workers have a job. Jobs on offer: fossil %d, industry %d, construction %d, clean operations %d, services %d. Coal workers retrained for other work: %d of %d. Industry zones grow when jobs run short. Unemployment lowers happiness and tax income."),
+	Tip(X, CW, FString::Printf(TEXT("SDG 9 Jobs: %d of %d workers have a job. Jobs on offer: fossil %d, industry %d, construction %d, clean operations %d, services %d. Coal workers retrained for other work: %d of %d. Industry zones grow when jobs run short. Unemployment lowers happiness and tax income. Yellow: the goal's score (0 to 100) at the last month end. Click for its parts."),
 		M.Employed, M.Workers, M.Jobs.Fossil, M.Jobs.Industry, M.Jobs.Construction, M.Jobs.CleanOperations, M.Jobs.Services, Simulation->GetRetrained(), Simulation->RetrainedMax));
 	X += CW + Gap;
 
@@ -418,9 +412,9 @@ void AWindwardHUD::DrawTopBar(float S)
 	const FLinearColor CO2Color = UsedFrac < 0.5f ? ColGood : UsedFrac < 0.8f ? ColWarn : ColBad;
 	DrawCard(X, CY, CW + 30.0f * S, CH, FString::Printf(TEXT("SDG 13  CO2  %s t/yr"), *Thousands(FMath::RoundToInt(Rate))),
 		FString::Printf(TEXT("%s / %s t"), *Thousands(FMath::RoundToInt(Used)), *Thousands(FMath::RoundToInt(M.CarbonBudgetTonnes))),
-		CO2Color, UsedFrac, CO2Color, 0.0f, G13, S);
+		CO2Color, UsedFrac, CO2Color, 0.0f, Scores.GetGoal(13), S);
 	AddButton(X, CY, CW + 30.0f * S, CH, [this]() { ToggleGoalsPanel(); });
-	Tip(X, CW + 30.0f * S, TEXT("SDG 13 Carbon budget: CO2 released since 2025 against the town's budget. Coal hours spend it; new turbines and panels cost a little to build. Past 60% people start to worry."));
+	Tip(X, CW + 30.0f * S, TEXT("SDG 13 Carbon budget: CO2 released since 2025 against the town's budget. Coal hours spend it; new turbines and panels cost a little to build. Past 60% people start to worry. Yellow: the goal's score (0 to 100) at the last month end. Click for its parts."));
 	X += CW + 30.0f * S + Gap;
 
 	// Power mix right now: stacked bar of where this hour's power comes from.
@@ -430,7 +424,7 @@ void AWindwardHUD::DrawTopBar(float S)
 		Simulation->GetTownDemandKW(false), Simulation->GetTownDemandKW(true), Simulation->EveningStartHour, Simulation->EveningEndHour,
 		M.StreetlightsOffKW > 0.01f ? TEXT(" Streetlights are off now to save power.") : TEXT("")));
 	DrawCard(X, CY, PW, CH, TEXT("POWER NOW"), FString::Printf(TEXT("%s kW"), *Thousands(FMath::RoundToInt(Demand))),
-		M.ShortfallKW > 0.5f ? ColBad : ColText, -1.0f, ColText, 0.0f, -1, S);
+		M.ShortfallKW > 0.5f ? ColBad : ColText, -1.0f, ColText, 0.0f, -1.0f, S);
 	{
 		const float Total = FMath::Max(1.0f, M.DemandKW);
 		const float BX = X + 10.0f * S, BY = CY + CH - 11.0f * S, BW = PW - 20.0f * S, BH = 4.0f * S;
@@ -1171,38 +1165,24 @@ void AWindwardHUD::DrawDistrictNames(float S)
 
 void AWindwardHUD::DrawGoalsPanel(float S)
 {
-	const FWindwardMetrics M = Simulation->GetMetrics();
-	int32 G7 = 0, G9 = 0, G11 = 0, G13 = 0;
-	Simulation->GetGoalStars(G7, G9, G11, G13);
+	const FWindwardScores Scores = Simulation->GetScores();
 	UFont* Small = GEngine->GetSmallFont();
 
-	struct FGoal
-	{
-		const TCHAR* Number; const TCHAR* Title; FLinearColor Color; FString Value; float Progress; float Target; int32 Stars; TArray<FString> Tips;
-	};
-	const float UsedFrac = M.CarbonBudgetTonnes > 0.0f ? M.CO2UsedTonnes / M.CarbonBudgetTonnes : 0.0f;
+	struct FGoal { int32 Number; const TCHAR* Title; FLinearColor Color; TArray<FString> Tips; };
 	const TArray<FGoal> Goals = {
-		{ TEXT("7"), TEXT("Affordable and Clean Energy"), FLinearColor::FromSRGBColor(FColor(0xFC, 0xC3, 0x0B)),
-			FString::Printf(TEXT("Clean power %.0f%%  (target %.0f%%)"), M.CleanPowerPercent, Simulation->CleanPowerTarget),
-			M.CleanPowerPercent / 100.0f, Simulation->CleanPowerTarget / 100.0f, G7,
-			{ TEXT("Build wind turbines and solar beside roads."), TEXT("Batteries store spare sun and wind for the night."), TEXT("Add rooftop solar to homes with the Select tool.") } },
-		{ TEXT("9"), TEXT("Industry, Innovation and Infrastructure"), FLinearColor::FromSRGBColor(FColor(0xFD, 0x69, 0x25)),
-			FString::Printf(TEXT("Jobs %.0f%%  (%d of %d workers)"), M.JobsPercent, M.Employed, M.Workers),
-			M.JobsPercent / 100.0f, Simulation->JobsTarget / 100.0f, G9,
-			{ TEXT("Zone industry along roads so workshops grow."), TEXT("Industry needs power and a road to open."), TEXT("Keep a few jobs spare for every new family.") } },
-		{ TEXT("11"), TEXT("Sustainable Cities and Communities"), FLinearColor::FromSRGBColor(FColor(0xFD, 0x9D, 0x24)),
-			FString::Printf(TEXT("Happiness %.0f  (target %.0f)   %d people"), M.Happiness, Simulation->HappinessTarget, M.Population),
-			M.Happiness / 100.0f, Simulation->HappinessTarget / 100.0f, G11,
-			{ TEXT("Parks lift happiness and soak up smoke."), TEXT("Keep factories and coal smoke away from homes."), TEXT("Repair run-down homes and insulate them.") } },
-		{ TEXT("13"), TEXT("Climate Action"), FLinearColor::FromSRGBColor(FColor(0x3F, 0x7E, 0x44)),
-			FString::Printf(TEXT("CO2 %.0f of %.0f t budget  (%.0f t a year now)"), M.CO2UsedTonnes, M.CarbonBudgetTonnes, M.CO2RateTonnesPerYear),
-			1.0f - UsedFrac, 0.0f, G13,
-			{ TEXT("Every hour on coal spends the carbon budget."), TEXT("Close the coal plant once clean power can carry the town."), TEXT("New turbines and panels pay back their build CO2.") } },
+		{ 7, TEXT("Affordable and Clean Energy"), FLinearColor::FromSRGBColor(FColor(0xFC, 0xC3, 0x0B)),
+			{ TEXT("Build wind turbines and solar beside roads."), TEXT("Batteries store spare sun and wind for the night."), TEXT("Insulate homes and add rooftop solar with the Select tool.") } },
+		{ 9, TEXT("Industry, Innovation and Infrastructure"), FLinearColor::FromSRGBColor(FColor(0xFD, 0x69, 0x25)),
+			{ TEXT("Zone industry along roads so workshops grow."), TEXT("Close the coal plant and repurpose its site."), TEXT("Retrain coal workers before the plant closes.") } },
+		{ 11, TEXT("Sustainable Cities and Communities"), FLinearColor::FromSRGBColor(FColor(0xFD, 0x9D, 0x24)),
+			{ TEXT("Parks lift happiness and soak up smoke."), TEXT("Keep factories and coal smoke away from homes."), TEXT("Keep power bills low and hold public meetings.") } },
+		{ 13, TEXT("Climate Action"), FLinearColor::FromSRGBColor(FColor(0x3F, 0x7E, 0x44)),
+			{ TEXT("Every hour on coal spends the carbon budget."), TEXT("Build flood defences once a flood is forecast."), TEXT("Information campaigns raise Awareness.") } },
 	};
 
-	const float CW = 280.0f * S, CH = 300.0f * S, Gap = 12.0f * S;
+	const float CW = 280.0f * S, CH = 384.0f * S, Gap = 12.0f * S;
 	const float PW = Goals.Num() * CW + (Goals.Num() - 1) * Gap + 32.0f * S;
-	const float PH = CH + 70.0f * S;
+	const float PH = CH + 104.0f * S;
 	const float PX = (Canvas->SizeX - PW) * 0.5f, PY = FMath::Max(80.0f * S, (Canvas->SizeY - PH) * 0.42f);
 	DrawPanel(PX, PY, PW, PH, FLinearColor(PanelColor.R, PanelColor.G, PanelColor.B, 0.95f));
 	DrawLabel(TEXT("UN SUSTAINABLE DEVELOPMENT GOALS"), PX + 16.0f * S, PY + 14.0f * S, ColText, Small, 1.4f * S);
@@ -1213,32 +1193,47 @@ void AWindwardHUD::DrawGoalsPanel(float S)
 	const float Y = PY + 52.0f * S;
 	for (const FGoal& G : Goals)
 	{
+		const FWindwardGoalScore* Goal = Scores.Goals.FindByPredicate([&G](const FWindwardGoalScore& Row) { return Row.Goal == G.Number; });
 		DrawRect(FLinearColor(1, 1, 1, 0.05f), X, Y, CW, CH);
 		DrawRect(G.Color, X, Y, CW, 70.0f * S);
-		DrawLabel(G.Number, X + 12.0f * S, Y + 8.0f * S, FLinearColor::White, Small, 3.0f * S);
+		DrawLabel(FString::FromInt(G.Number), X + 12.0f * S, Y + 8.0f * S, FLinearColor::White, Small, 3.0f * S);
 		DrawWrapped(G.Title, X + 70.0f * S, Y + 12.0f * S, CW - 82.0f * S, FLinearColor::White, 1.05f * S, 17.0f * S);
-		DrawStars(X + 12.0f * S, Y + 84.0f * S, G.Stars, S * 1.4f);
-		DrawLabel(FString::Printf(TEXT("%d of 3 stars"), G.Stars), X + 70.0f * S, Y + 81.0f * S, ColMuted, Small, 0.9f * S);
-		DrawWrapped(G.Value, X + 12.0f * S, Y + 104.0f * S, CW - 24.0f * S, ColText, 0.95f * S, 16.0f * S);
+		DrawLabel(Goal ? FString::Printf(TEXT("%.0f"), Goal->Score) : FString(TEXT("-")), X + 12.0f * S, Y + 78.0f * S, ColScore, Small, 1.8f * S);
+		DrawLabel(Goal ? FString::Printf(TEXT("of 100, %.0f%% of the Quotient"), Goal->Weight) : FString(TEXT("No month has finished yet")),
+			X + 58.0f * S, Y + 86.0f * S, ColMuted, Small, 0.9f * S);
 
-		const float BX = X + 12.0f * S, BY = Y + 146.0f * S, BW = CW - 24.0f * S, BH = 6.0f * S;
-		DrawRect(ColTrack, BX, BY, BW, BH);
-		DrawRect(G.Color, BX, BY, BW * FMath::Clamp(G.Progress, 0.0f, 1.0f), BH);
-		if (G.Target > 0.0f)
+		// One block for each part: name and score, then the figure behind it and its weight.
+		float TY = Y + 112.0f * S;
+		for (const FWindwardScorePart& Part : Goal ? Goal->Parts : TArray<FWindwardScorePart>())
 		{
-			DrawRect(ColText, BX + BW * FMath::Clamp(G.Target, 0.0f, 1.0f) - 1.0f, BY - 3.0f * S, 2.0f, BH + 6.0f * S);
+			const bool bCounts = Part.Weight > 0.0f;
+			const float Right = X + CW - 12.0f * S;
+			auto RightLabel = [&](const FString& Text, float LY, const FLinearColor& Color, float Scale)
+			{
+				float TW = 0.0f, TH = 0.0f;
+				GetTextSize(Text, TW, TH, Small, Scale);
+				DrawLabel(Text, Right - TW, LY, Color, Small, Scale);
+			};
+			DrawLabel(Part.Label.ToString(), X + 12.0f * S, TY, bCounts ? ColText : ColMuted, Small, 0.95f * S);
+			RightLabel(bCounts ? FString::Printf(TEXT("%.0f"), Part.Score) : FString(TEXT("-")), TY, bCounts ? Grade(Part.Score, Simulation->GoldFrom) : ColMuted, 0.95f * S);
+			DrawLabel(Part.Detail, X + 12.0f * S, TY + 15.0f * S, ColMuted, Small, 0.85f * S);
+			RightLabel(bCounts ? FString::Printf(TEXT("weight %.0f%%"), Part.Weight) : FString(TEXT("not counted")), TY + 15.0f * S, ColMuted, 0.85f * S);
+			TY += 37.0f * S;
 		}
 
-		DrawLabel(TEXT("HOW TO IMPROVE"), X + 12.0f * S, Y + 166.0f * S, ColMuted, Small, 0.85f * S);
-		float TY = Y + 186.0f * S;
+		DrawLabel(TEXT("HOW TO IMPROVE"), X + 12.0f * S, Y + 264.0f * S, ColMuted, Small, 0.85f * S);
+		TY = Y + 282.0f * S;
 		for (const FString& Tip : G.Tips)
 		{
 			DrawRect(G.Color, X + 12.0f * S, TY + 6.0f * S, 5.0f * S, 5.0f * S);
 			DrawWrapped(Tip, X + 24.0f * S, TY, CW - 36.0f * S, ColText, 0.9f * S, 15.0f * S);
-			TY += 36.0f * S;
+			TY += 33.0f * S;
 		}
 		X += CW + Gap;
 	}
+	DrawLabel(Scores.Month > 0 ? FString::Printf(TEXT("SUSTAINABILITY QUOTIENT  %.1f of 100"), Scores.Quotient) : FString(TEXT("SUSTAINABILITY QUOTIENT  -")),
+		PX + 16.0f * S, Y + CH + 14.0f * S, ColScore, Small, 1.4f * S);
+	DrawLabel(TEXT("Worked out at each month end."), PX + 400.0f * S, Y + CH + 18.0f * S, ColMuted, Small, 0.9f * S);
 }
 
 void AWindwardHUD::ToggleGoalsPanel()
@@ -1735,7 +1730,7 @@ void AWindwardHUD::DrawEndScreen(float S)
 	const FWindwardGameResult R = Simulation->GetGameResult();
 	UFont* Small = GEngine->GetSmallFont();
 	const float Pad = 24.0f * S, RowH = 22.0f * S;
-	const float W = 600.0f * S, H = 190.0f * S + (R.Votes.Num() + 2) * RowH;
+	const float W = 600.0f * S, H = 190.0f * S + (R.Votes.Num() + 3) * RowH;
 	const float X = (Canvas->SizeX - W) * 0.5f, Y = FMath::Max(80.0f * S, (Canvas->SizeY - H) * 0.4f);
 	DrawPanel(X, Y, W, H, FLinearColor(PanelColor.R, PanelColor.G, PanelColor.B, 0.95f));
 	DrawRect(R.bWon ? ColGood : R.bReelected ? ColWarn : ColBad, X, Y, W, 3.0f * S);
@@ -1760,8 +1755,10 @@ void AWindwardHUD::DrawEndScreen(float S)
 		Row(FString::Printf(TEXT("   %s, %d people"), *V.Name.ToString(), V.People), FString::Printf(TEXT("%.1f"), V.Vote),
 			V.People > 0 ? Grade(V.Vote, Needed) : ColMuted, ColMuted);
 	}
-	Row(TEXT("Clean power in the final year"), FString::Printf(TEXT("%.0f%% (goal %.0f%%)"), R.FinalYearCleanPercent, Simulation->FinalYearCleanTarget),
-		Grade(R.FinalYearCleanPercent, Simulation->FinalYearCleanTarget), ColText);
+	Row(TEXT("Clean power in the final year"), FString::Printf(TEXT("%.0f%% (goal %.0f%%)"), R.FinalYearCleanPercent, Simulation->CleanPowerTarget),
+		Grade(R.FinalYearCleanPercent, Simulation->CleanPowerTarget), ColText);
+	Row(TEXT("Quotient"), FString::Printf(TEXT("%.1f, %s"), Simulation->GetScores().Quotient,
+		*StaticEnum<EWindwardMedal>()->GetDisplayNameTextByValue(static_cast<int64>(R.Medal)).ToString()), ColScore, ColText);
 	DrawLabel(TEXT("F9 starts a new game"), X + W * 0.5f, Y + H - 26.0f * S, ColMuted, Small, 0.9f * S, true);
 }
 

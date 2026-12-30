@@ -11,7 +11,7 @@ class UFont;
 
 /**
  * The Windward game UI, drawn on the canvas (no widget assets needed):
- * - top bar: date, speed, and metric cards (money, people, happiness, clean power, jobs, CO2 budget, power mix) with goal stars
+ * - top bar: date, speed, and metric cards (money, people, happiness, clean power, jobs, CO2 budget, power mix) with goal scores
  * - bottom toolbar: clickable tools, the building palette (Build mode) and a placement status line
  * - hover card for the building under the cursor, toasts for citizen messages and warnings
  * - wind dial (top right): white = today's wind, brown = where smoke drifts this month
@@ -154,10 +154,9 @@ private:
 	/** Returns the number of lines. */
 	int32 DrawWrapped(const FString& Text, float X, float Y, float MaxW, const FLinearColor& Color, float Scale, float LineH);
 	void DrawCard(float X, float Y, float W, float H, const FString& Label, const FString& Value, const FLinearColor& ValueColor,
-		float Bar, const FLinearColor& BarColor, float Target, int32 Stars, float S);
+		float Bar, const FLinearColor& BarColor, float Target, float Score, float S);
 	void DrawPanel(float X, float Y, float W, float H, const FLinearColor& Color);
 	void DrawLabel(const FString& Text, float X, float Y, const FLinearColor& Color, UFont* Font, float Scale, bool bCentered = false);
-	void DrawStars(float X, float Y, int32 Stars, float S);
 	void AddButton(float X, float Y, float W, float H, TFunction<void()> OnClick);
 	float Roll(FName Key, float Target);
 	FVector2D ScreenDirection(float GridDegrees) const;

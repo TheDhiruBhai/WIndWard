@@ -14,6 +14,7 @@
 #include "GridManager.h"
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Misc/App.h"
 #include "Materials/MaterialInterface.h"
 #include "GameFramework/RotatingMovementComponent.h"
 #include "Particles/ParticleSystem.h"
@@ -35,11 +36,6 @@ namespace
 	const FLinearColor GAsphalt(0.035f, 0.037f, 0.042f, 1.0f);
 	const TCHAR* GRoadMaterialPath = TEXT("/Game/CityBuilder/Materials/M_RoadTile.M_RoadTile");
 	const TCHAR* GCoalSmokeParticlePath = TEXT("/Game/StarterContent/Particles/P_Smoke.P_Smoke");
-
-	int32 Stars(float Progress)
-	{
-		return Progress >= 1.0f ? 3 : Progress >= 0.75f ? 2 : Progress >= 0.5f ? 1 : 0;
-	}
 }
 
 AWindwardSimulation::AWindwardSimulation()
@@ -289,7 +285,8 @@ void AWindwardSimulation::StartNewGame()
 	bClimateEmergency = false;
 	BlackoutMonths.Reset();
 	CleanMonths.Reset();
-	LastMonthReport = FWindwardMonthReport();
+	ReportHistory.Reset();
+	ScoreHistory.Reset();
 	LedgerHistory.Reset();
 	CurrentLedger = FWindwardLedger();
 	CurrentLedger.Month = 1;
@@ -391,6 +388,22 @@ void AWindwardSimulation::StartNewGame()
 	LastMonthCO2Rate = BaselineCO2PerYear;
 	const int32 Years = FMath::Max(1, EndYear - StartYear + 1);
 	Metrics.CarbonBudgetTonnes = CarbonBudgetOverrideTonnes > 0.0f ? CarbonBudgetOverrideTonnes : BaselineCO2PerYear * Years * CarbonBudgetFraction;
+
+	// What the goal scores compare with.
+	StartWorkers = Metrics.Workers;
+	StartHouseholdDayKW = StartHouseholdEveningKW = 0.0f;
+	int32 StartHouseholds = 0;
+	for (const FWindwardBuilding& B : Buildings)
+	{
+		if (B.Data->Role == EWindwardRole::Home && B.bLivedIn && B.IsBuilt())
+		{
+			StartHouseholds += GetHouseholds(B);
+			StartHouseholdDayKW += UseAt(B, false);
+			StartHouseholdEveningKW += UseAt(B, true);
+		}
+	}
+	StartHouseholdDayKW /= FMath::Max(1, StartHouseholds);
+	StartHouseholdEveningKW /= FMath::Max(1, StartHouseholds);
 
 	RefreshMetrics();
 	UE_LOG(LogTemp, Display, TEXT("Windward started | grid %dx%d | %d buildings | demand %.0f kW | carbon budget %.0f t | happiness %.0f | people %d"),
@@ -515,15 +528,21 @@ void AWindwardSimulation::Tick(float DeltaTime)
 	}
 }
 
-void AWindwardSimulation::AdvanceHours(int32 Hours)
+int32 AWindwardSimulation::AdvanceHours(int32 Hours)
 {
-	const TGuardValue<bool> Answer(bAnswerEvents, true);
-	AnswerEvents();
-	for (int32 i = 0; i < Hours && !bGameOver; ++i)
+	const TGuardValue<bool> Answer(bAnswerEvents, FApp::IsUnattended());
+	if (bAnswerEvents)
+	{
+		AnswerEvents();
+	}
+	int32 Done = 0;
+	while (Done < Hours && !bGameOver && !IsCardOpen())
 	{
 		StepHour();
+		++Done;
 	}
 	ExactHourOfDay = FMath::Fmod(static_cast<float>(TotalHours % 24) + FMath::Clamp(HourAccumulator, 0.0f, 1.0f), 24.0f);
+	return Done;
 }
 
 bool AWindwardSimulation::AdvanceToMonthEnd()
@@ -2092,6 +2111,12 @@ void AWindwardSimulation::StepHour()
 	{
 		FWindwardBuilding& B = Buildings[i];
 		B.bDark = false;
+		if (B.Data->Role == EWindwardRole::Home && B.bLivedIn && B.IsBuilt())
+		{
+			// Wanted, also while it is dark: a blackout does not count as saving energy.
+			B.MonthEnergyKWh += UseNow(B) * Scale;
+			B.MonthStartEnergyKWh += (bEvening ? StartHouseholdEveningKW : StartHouseholdDayKW) * GetHouseholds(B) * Scale;
+		}
 		if (B.NetworkId == INDEX_NONE || !B.IsBuilt())
 		{
 			continue;
@@ -2234,6 +2259,7 @@ void AWindwardSimulation::StepHour()
 		{
 			FWindwardBuilding& C = Buildings[CI];
 			C.bEverPowered |= !C.bDark;
+			C.PoweredHoursThisMonth += C.bDark ? 0 : 1;
 			if (!C.bDark && C.Data->Role == EWindwardRole::Home)
 			{
 				const float Use = UseNow(C);
@@ -2431,29 +2457,32 @@ void AWindwardSimulation::StepMonth()
 	StepOpposition();
 	UpdatePromises(false);
 
-	// ----- Month report -----
-	LastMonthReport.Month = static_cast<int32>(EndedMonthHour / HoursPerMonth()) + 1;
-	LastMonthReport.Wind = TodayWind;
-	LastMonthReport.Money = Metrics.Money;
-	LastMonthReport.Net = Metrics.LastMonthNet;
-	LastMonthReport.CleanPercent = LastMonthCleanPercent;
-	LastMonthReport.CO2TotalTonnes = CO2Committed;
-	LastMonthReport.DemandMWh = MonthDemandKWh / 1000.0f;
-	LastMonthReport.CoalMWh = MonthCoalKWh / 1000.0f;
-	LastMonthReport.CleanMWh = MonthCleanKWh / 1000.0f;
-	LastMonthReport.SoldMWh = MonthSoldKWh / 1000.0f;
-	LastMonthReport.Happiness = Metrics.Happiness;
-	LastMonthReport.Workers = Metrics.Workers;
-	LastMonthReport.Employed = Metrics.Employed;
-	LastMonthReport.Jobs = Metrics.Jobs;
-	LastMonthReport.Retrained = Retrained;
-	LastMonthReport.People = Metrics.Population;
-	LastMonthReport.BlackoutHours = MonthBlackoutHours;
-	LastMonthReport.LoanOwed = static_cast<float>(LoanOwed);
-	LastMonthReport.EnergyPoorPercent = Metrics.EnergyPoorPercent;
-	LastMonthReport.AverageBillPercent = Metrics.AverageBillPercent;
-	LastMonthReport.Support = GetAverageSupport();
-	LastMonthReport.Awareness = GetAverageAwareness();
+	// ----- Month report and goal scores -----
+	FWindwardMonthReport& Report = ReportHistory.AddDefaulted_GetRef();
+	Report.Month = static_cast<int32>(EndedMonthHour / HoursPerMonth()) + 1;
+	Report.Wind = TodayWind;
+	Report.Money = Metrics.Money;
+	Report.Net = Metrics.LastMonthNet;
+	Report.CleanPercent = LastMonthCleanPercent;
+	Report.CO2TotalTonnes = CO2Committed;
+	Report.DemandMWh = MonthDemandKWh / 1000.0f;
+	Report.CoalMWh = MonthCoalKWh / 1000.0f;
+	Report.CleanMWh = MonthCleanKWh / 1000.0f;
+	Report.SoldMWh = MonthSoldKWh / 1000.0f;
+	Report.Happiness = Metrics.Happiness;
+	Report.Workers = Metrics.Workers;
+	Report.Employed = Metrics.Employed;
+	Report.Jobs = Metrics.Jobs;
+	Report.Retrained = Retrained;
+	Report.People = Metrics.Population;
+	Report.BlackoutHours = MonthBlackoutHours;
+	Report.Hours = HoursInEndedMonth;
+	Report.LoanOwed = static_cast<float>(LoanOwed);
+	Report.EnergyPoorPercent = Metrics.EnergyPoorPercent;
+	Report.AverageBillPercent = Metrics.AverageBillPercent;
+	Report.Support = GetAverageSupport();
+	Report.Awareness = GetAverageAwareness();
+	StepScores();
 
 	// ----- Market -----
 	const EWindwardMarketState NewMarket = Metrics.Happiness < MarketPartlyOpenAt ? EWindwardMarketState::Empty
@@ -2515,6 +2544,8 @@ void AWindwardSimulation::StepMonth()
 	for (FWindwardBuilding& B : Buildings)
 	{
 		B.BlackoutHoursThisMonth = 0;
+		B.PoweredHoursThisMonth = 0;
+		B.MonthEnergyKWh = B.MonthStartEnergyKWh = 0.0f;
 	}
 	RecalculateEnvironment();
 
@@ -2539,15 +2570,16 @@ void AWindwardSimulation::StepMonth()
 	}
 
 	RefreshMetrics();
-	LastMonthReport.Approval = GetApproval();
-	LastMonthReport.Opposition = Opposition;
+	Report.Approval = GetApproval();
+	Report.Opposition = Opposition;
 	{
-		int32 G7, G9, G11, G13;
-		GetGoalStars(G7, G9, G11, G13);
-		UE_LOG(LogTemp, Display, TEXT("Windward %02d/%d | Clean %.0f%% [%d] | Jobs %.0f%% [%d] | Happiness %.0f [%d] | CO2 %.0f of %.0f t [%d] | Money %d (%+d) | People %d | Buildings %d | Blackout months %d | Smoke drift %.0f deg push %.2f"),
-			Metrics.Month, Metrics.Year, LastMonthCleanPercent, G7, Metrics.JobsPercent, G9, Metrics.Happiness, G11,
-			Metrics.CO2UsedTonnes, Metrics.CarbonBudgetTonnes, G13, Metrics.Money, Metrics.LastMonthNet, Metrics.Population, Buildings.Num(), Metrics.BlackoutMonthsInLastYear, Metrics.SmokeDriftDegrees, Metrics.SmokePush);
+		const FWindwardScores Now = GetScores();
+		UE_LOG(LogTemp, Display, TEXT("Windward %02d/%d | Quotient %.1f | Clean %.0f%% [%.0f] | Jobs %.0f%% [%.0f] | Happiness %.0f [%.0f] | CO2 %.0f of %.0f t [%.0f] | Money %d (%+d) | People %d | Buildings %d | Blackout months %d | Smoke drift %.0f deg push %.2f"),
+			Metrics.Month, Metrics.Year, Now.Quotient, LastMonthCleanPercent, Now.GetGoal(7), Metrics.JobsPercent, Now.GetGoal(9), Metrics.Happiness, Now.GetGoal(11),
+			Metrics.CO2UsedTonnes, Metrics.CarbonBudgetTonnes, Now.GetGoal(13), Metrics.Money, Metrics.LastMonthNet, Metrics.Population, Buildings.Num(), Metrics.BlackoutMonthsInLastYear, Metrics.SmokeDriftDegrees, Metrics.SmokePush);
 	}
+	// Here too, so the last month can still reach a milestone.
+	CheckMilestones();
 	OnMonthPassed.Broadcast(Metrics);
 	CheckGameEnd();
 	if (!bGameOver)
@@ -3018,19 +3050,128 @@ void AWindwardSimulation::GetPlumeShape(float& DriftTowardDegrees, float& Downwi
 	PlumeMultipliers(DownwindReach, UpwindReach, StrengthMultiplier);
 }
 
-void AWindwardSimulation::GetGoalStars(int32& Goal7, int32& Goal9, int32& Goal11, int32& Goal13) const
+void AWindwardSimulation::StepScores()
 {
-	const float Clean = FMath::RoundToFloat(AverageCleanPercent(CleanStarsMonths));
-	const float CleanProgress = FMath::Min(Clean / FMath::Max(CleanPowerTarget, 1.0f), 1.0f) * (Metrics.BlackoutMonthsInLastYear > 0 ? 0.99f : 1.0f);
-	Goal7 = Stars(CleanProgress);
-	Goal9 = Stars(FMath::RoundToFloat(Metrics.JobsPercent) / FMath::Max(JobsTarget, 1.0f));
-	Goal11 = Stars(FMath::RoundToFloat(Metrics.Happiness) / FMath::Max(HappinessTarget, 1.0f));
+	const FWindwardMonthReport& Now = ReportHistory.Last();
 
-	// Goal 13: projected total by the end of the game vs the budget.
-	const float MonthsLeft = FMath::Max(0.0f, static_cast<float>((EndYear - StartYear + 1) * 12 - Metrics.MonthsElapsed));
-	const float Projected = Metrics.CO2UsedTonnes + Metrics.CO2RateTonnesPerYear * MonthsLeft / 12.0f;
-	const float Ratio = Metrics.CarbonBudgetTonnes > 0.0f ? Projected / Metrics.CarbonBudgetTonnes : 0.0f;
-	Goal13 = Ratio <= 1.0f ? 3 : Ratio <= 1.25f ? 2 : Ratio <= 1.5f ? 1 : 0;
+	// ----- Averages over the last months -----
+	const int32 Months = FMath::Min(FMath::Max(1, ScoreMonths), ReportHistory.Num());
+	float LitHours = 0.0f, Support = 0.0f, Awareness = 0.0f;
+	for (int32 i = ReportHistory.Num() - Months; i < ReportHistory.Num(); ++i)
+	{
+		const FWindwardMonthReport& R = ReportHistory[i];
+		LitHours += 100.0f * (1.0f - static_cast<float>(R.BlackoutHours) / FMath::Max(1, R.Hours)) / Months;
+		Support += R.Support / Months;
+		Awareness += R.Awareness / Months;
+	}
+	const float Clean = AverageCleanPercent(ScoreMonths);
+
+	// ----- Homes, counted per household. One without power all month only counts in the total -----
+	int32 Homes = 0, Powered = 0, NotPoor = 0;
+	float Energy = 0.0f, StartEnergy = 0.0f, Air = 0.0f;
+	for (const FWindwardBuilding& B : Buildings)
+	{
+		// A home finished in the month's last hour was not there during the month.
+		if (B.Data->Role != EWindwardRole::Home || !B.bLivedIn || !B.IsBuilt() || B.FinishedAtHour >= TotalHours)
+		{
+			continue;
+		}
+		const int32 Count = GetHouseholds(B);
+		Homes += Count;
+		Air += Count * (100.0f - PollutionLayer.Get(B.Origin + FIntPoint(B.Size.X / 2, B.Size.Y / 2)));
+		if (B.PoweredHoursThisMonth > 0)
+		{
+			Powered += Count;
+			NotPoor += B.bEnergyPoor ? 0 : Count;
+			Energy += B.MonthEnergyKWh;
+			StartEnergy += B.MonthStartEnergyKWh;
+		}
+	}
+	// A town without homes scores 0 on all of these.
+	const float PerHome = Homes > 0 ? 1.0f / Homes : 0.0f;
+	const float NotPoorPercent = 100.0f * NotPoor * PerHome;
+	const float Cut = StartEnergy > 0.0f ? 1.0f - Energy / StartEnergy : 0.0f;
+	const float EnergyScore = 100.0f * FMath::Clamp(Cut / FMath::Max(EnergyCutForFullScore, 0.01f), 0.0f, 1.0f) * Powered * PerHome;
+
+	// ----- Coal: the plant that is furthest behind. A town without one has nothing to clean up -----
+	float Industry = 100.0f;
+	FString IndustryDetail = TEXT("No coal plant");
+	for (const FWindwardBuilding& B : Buildings)
+	{
+		if (B.Data->Role == EWindwardRole::CoalPlant)
+		{
+			const float Score = B.bForcedClosed ? ForcedCloseScore : CoalStageScores.FindRef(B.CoalStage);
+			if (Score <= Industry)
+			{
+				Industry = Score;
+				IndustryDetail = B.bForcedClosed ? FString(TEXT("Coal closed by force"))
+					: FString::Printf(TEXT("Coal: %s"), *StaticEnum<EWindwardCoalStage>()->GetDisplayNameTextByValue(static_cast<int64>(B.CoalStage)).ToString().ToLower());
+			}
+		}
+	}
+
+	// ----- Carbon -----
+	const float Budget = Metrics.CarbonBudgetTonnes;
+	const float TimeLeft = 1.0f - FMath::Min(1.0f, static_cast<float>(Now.Month) / GetTermMonths());
+	const float Allowed = Budget * (1.0f - TimeLeft * TimeLeft);
+	// A town that starts without coal has no budget.
+	const float Carbon = bClimateEmergency ? 0.0f : Budget <= 0.0f ? 100.0f
+		: 100.0f * (1.0f - FMath::Clamp((Now.CO2TotalTonnes - Allowed) / (Budget * FMath::Max(CarbonOverForZero, 0.01f)), 0.0f, 1.0f));
+	const bool bFloodCounts = Now.Month >= FloodScoreFromMonth;
+
+	// ----- Put together. To add a part, add a row; its weight is shared out over the goal -----
+	const int32 JobsNeeded = FMath::Max3(1, Now.Workers, StartWorkers);
+	FWindwardScores& Scores = ScoreHistory.AddDefaulted_GetRef();
+	Scores.Month = Now.Month;
+	Scores.Goals = {
+		{ 7, 0.0f, Goal7Weight, {
+			{ TEXT("CleanPower"), LOCTEXT("ScoreClean", "Clean power"), FString::Printf(TEXT("%.0f%% on average"), Clean), Clean, ScoreCleanPowerWeight },
+			{ TEXT("NoBlackout"), LOCTEXT("ScoreLit", "Hours without a blackout"), FString::Printf(TEXT("%.0f%% on average"), LitHours), LitHours, ScoreNoBlackoutWeight },
+			{ TEXT("EnergyUse"), LOCTEXT("ScoreEnergy", "Energy per household"), Powered == 0 ? FString(TEXT("No homes with power"))
+				: FString::Printf(TEXT("%.0f%% %s than at the start"), FMath::Abs(Cut) * 100.0f, Cut >= 0.0f ? TEXT("less") : TEXT("more")), EnergyScore, ScoreEnergyUseWeight },
+			{ TEXT("FairBills"), LOCTEXT("ScoreBills", "Affordable bills"), FString::Printf(TEXT("%.0f%% of homes"), NotPoorPercent), NotPoorPercent, ScoreFairBillsWeight } } },
+		{ 9, 0.0f, Goal9Weight, {
+			{ TEXT("Jobs"), LOCTEXT("ScoreJobs", "Jobs filled"), FString::Printf(TEXT("%d of %d"), Now.Employed, JobsNeeded), FMath::Min(100.0f, 100.0f * Now.Employed / JobsNeeded), ScoreJobsWeight },
+			{ TEXT("CleanIndustry"), LOCTEXT("ScoreIndustry", "Clean industry"), IndustryDetail, Industry, ScoreCleanIndustryWeight } } },
+		{ 11, 0.0f, Goal11Weight, {
+			{ TEXT("CleanAir"), LOCTEXT("ScoreAir", "Clean air over homes"), Homes > 0 ? FString::Printf(TEXT("Pollution %.0f"), 100.0f - Air * PerHome) : FString(TEXT("No homes")), Air * PerHome, ScoreCleanAirWeight },
+			{ TEXT("NotEnergyPoor"), LOCTEXT("ScorePoor", "Not energy poor"), FString::Printf(TEXT("%.0f%% of homes"), NotPoorPercent), NotPoorPercent, ScoreNotEnergyPoorWeight },
+			{ TEXT("Support"), LOCTEXT("ScoreSupport", "Support"), FString::Printf(TEXT("%.0f on average"), Support), Support, ScoreSupportWeight } } },
+		{ 13, 0.0f, Goal13Weight, {
+			{ TEXT("Carbon"), LOCTEXT("ScoreCarbon", "Carbon on track"), bClimateEmergency ? FString(TEXT("Climate emergency"))
+				: FString::Printf(TEXT("%.0f t, %.0f allowed"), Now.CO2TotalTonnes, Allowed), Carbon, ScoreCarbonWeight },
+			{ TEXT("Flood"), LOCTEXT("ScoreFlood", "Flood protection"), !bFloodCounts ? FString::Printf(TEXT("Counts from month %d"), FloodScoreFromMonth)
+				: FString(AreDefencesFinished() ? TEXT("Defences finished") : TEXT("No finished defences")), AreDefencesFinished() ? 100.0f : 0.0f, bFloodCounts ? ScoreFloodWeight : 0.0f },
+			{ TEXT("Awareness"), LOCTEXT("ScoreAwareness", "Awareness"), FString::Printf(TEXT("%.0f on average"), Awareness), Awareness, ScoreAwarenessWeight } } },
+	};
+	float QuotientSum = 0.0f, GoalWeights = 0.0f;
+	FString Log;
+	for (FWindwardGoalScore& G : Scores.Goals)
+	{
+		float PartWeights = 0.0f;
+		for (const FWindwardScorePart& P : G.Parts)
+		{
+			PartWeights += P.Weight;
+		}
+		FString Parts;
+		for (FWindwardScorePart& P : G.Parts)
+		{
+			P.Weight = PartWeights > 0.0f ? 100.0f * P.Weight / PartWeights : 0.0f;
+			G.Score += P.Score * P.Weight / 100.0f;
+			Parts += FString::Printf(TEXT(" %s %.1f x%.0f%%"), *P.Key.ToString(), P.Score, P.Weight);
+		}
+		QuotientSum += G.Score * G.Weight;
+		GoalWeights += G.Weight;
+		Log += FString::Printf(TEXT(" | SDG%d %.1f:%s"), G.Goal, G.Score, *Parts);
+	}
+	Scores.Quotient = GoalWeights > 0.0f ? FMath::RoundToFloat(QuotientSum / GoalWeights * 10.0f) / 10.0f : 0.0f;
+	UE_LOG(LogTemp, Display, TEXT("Windward scores, month %d | Quotient %.1f%s"), Scores.Month, Scores.Quotient, *Log);
+}
+
+EWindwardMedal AWindwardSimulation::GetMedalFor(float Quotient) const
+{
+	return Quotient >= PlatinumFrom ? EWindwardMedal::Platinum : Quotient >= GoldFrom ? EWindwardMedal::Gold
+		: Quotient >= SilverFrom ? EWindwardMedal::Silver : Quotient >= BronzeFrom ? EWindwardMedal::Bronze : EWindwardMedal::None;
 }
 
 float AWindwardSimulation::AverageCleanPercent(int32 MaxMonths) const
@@ -3095,7 +3236,7 @@ void AWindwardSimulation::CheckGameEnd()
 	{
 		Result.Reason = LOCTEXT("LoseMoney", "An outside administrator has taken over the town.");
 	}
-	else if (Metrics.MonthsElapsed >= (EndYear - StartYear + 1) * 12)
+	else if (Metrics.MonthsElapsed >= GetTermMonths())
 	{
 		HoldElection();
 	}
@@ -3104,10 +3245,11 @@ void AWindwardSimulation::CheckGameEnd()
 		return;
 	}
 	Result.FinalYearCleanPercent = AverageCleanPercent(12);
+	Result.Medal = GetMedalFor(GetScores().Quotient);
 	bGameOver = true;
 	bPaused = true;
-	UE_LOG(LogTemp, Display, TEXT("Windward game over after %d months | %s | final-year clean power %.1f%% | %s"), Metrics.MonthsElapsed,
-		Result.bWon ? TEXT("won") : TEXT("not won"), Result.FinalYearCleanPercent, *Result.Reason.ToString());
+	UE_LOG(LogTemp, Display, TEXT("Windward game over after %d months | %s | Quotient %.1f, %s | final-year clean power %.1f%% | %s"), Metrics.MonthsElapsed,
+		Result.bWon ? TEXT("won") : TEXT("not won"), GetScores().Quotient, *StaticEnum<EWindwardMedal>()->GetDisplayNameTextByValue(static_cast<int64>(Result.Medal)).ToString(), Result.FinalYearCleanPercent, *Result.Reason.ToString());
 	OnGameEnded.Broadcast(Result.bWon, Result.Reason);
 }
 
@@ -3762,7 +3904,7 @@ bool AWindwardSimulation::ApplyForGrant(EWindwardGrantPromise Promise)
 	}
 	GrantStatus = EWindwardGrantStatus::Active;
 	GrantPromise = Promise;
-	GrantDeadlineMonth = FMath::Min(CurrentLedger.Month + GrantDeadlineMonths, (EndYear - StartYear + 1) * 12);
+	GrantDeadlineMonth = FMath::Min(CurrentLedger.Month + GrantDeadlineMonths, GetTermMonths());
 	AddLedger(TEXT("Grant"), LOCTEXT("LedgerGrant", "Clean Islands Grant"), GrantAmount, true);
 	return true;
 }
@@ -4518,8 +4660,7 @@ void AWindwardSimulation::ShowDebugText() const
 	{
 		return;
 	}
-	int32 G7, G9, G11, G13;
-	GetGoalStars(G7, G9, G11, G13);
+	const FWindwardScores Scores = GetScores();
 	static const TCHAR* WindNames[] = { TEXT("Calm"), TEXT("Medium"), TEXT("Strong") };
 	static const TCHAR* MarketNames[] = { TEXT("Empty"), TEXT("Partly open"), TEXT("Busy") };
 	const uint64 KeyBase = 0x57570000ull;
@@ -4528,10 +4669,10 @@ void AWindwardSimulation::ShowDebugText() const
 	const TArray<FString> Lines = {
 		FString::Printf(TEXT("WINDWARD  %02d/%d  %02d:00  %s wind toward %.0f deg (smoke drifts %.0f deg, push %.1f)  %s  x%.0f%s"), M.Month, M.Year, M.Hour, WindNames[static_cast<int32>(M.Wind)],
 			M.WindTowardDegrees, M.SmokeDriftDegrees, M.SmokePush, M.bDaylight ? TEXT("day") : TEXT("night"), Speed, IsPaused() ? TEXT(" PAUSED") : TEXT("")),
-		FString::Printf(TEXT("Goal 7  Clean Power %.0f%% (target %.0f%%)  blackout months %d  [%d/3]"), M.CleanPowerPercent, CleanPowerTarget, M.BlackoutMonthsInLastYear, G7),
-		FString::Printf(TEXT("Goal 9  Jobs %.0f%% (%d of %d workers, target %.0f%%)  [%d/3]"), M.JobsPercent, M.Employed, M.Workers, JobsTarget, G9),
-		FString::Printf(TEXT("Goal 11 Happiness %.0f (target %.0f)  market %s  people %d  [%d/3]"), M.Happiness, HappinessTarget, MarketNames[static_cast<int32>(M.Market)], M.Population, G11),
-		FString::Printf(TEXT("Goal 13 CO2 %.0f of %.0f t budget  (now %.0f t/yr)  [%d/3]"), M.CO2UsedTonnes, M.CarbonBudgetTonnes, M.CO2RateTonnesPerYear, G13),
+		FString::Printf(TEXT("Goal 7  Clean Power %.0f%% (target %.0f%%)  blackout months %d  [%.0f]"), M.CleanPowerPercent, CleanPowerTarget, M.BlackoutMonthsInLastYear, Scores.GetGoal(7)),
+		FString::Printf(TEXT("Goal 9  Jobs %.0f%% (%d of %d workers, target %.0f%%)  [%.0f]"), M.JobsPercent, M.Employed, M.Workers, JobsTarget, Scores.GetGoal(9)),
+		FString::Printf(TEXT("Goal 11 Happiness %.0f (target %.0f)  market %s  people %d  [%.0f]"), M.Happiness, HappinessTarget, MarketNames[static_cast<int32>(M.Market)], M.Population, Scores.GetGoal(11)),
+		FString::Printf(TEXT("Goal 13 CO2 %.0f of %.0f t budget  (now %.0f t/yr)  [%.0f]"), M.CO2UsedTonnes, M.CarbonBudgetTonnes, M.CO2RateTonnesPerYear, Scores.GetGoal(13)),
 		FString::Printf(TEXT("Power  need %.0f kW = sun+wind %.0f + battery %.0f + coal %.0f + short %.0f + streetlights off %.0f  wasted %.0f"), M.DemandKW, M.SunAndWindKW, M.FromBatteriesKW, M.FromCoalKW, M.ShortfallKW, M.StreetlightsOffKW, M.WastedKW),
 		FString::Printf(TEXT("Money  %d coins  (last month %+d)"), M.Money, M.LastMonthNet)
 	};
@@ -5337,14 +5478,13 @@ float AWindwardSimulation::MilestoneValue(int32 Index, float& Target) const
 	case 4: Target = 5; return Count([](const FWindwardBuilding& B) { return B.bInsulated; });
 	case 5: Target = 1; return Count([](const FWindwardBuilding& B) { return B.Data->Role == EWindwardRole::Battery; });
 	case 6: Target = 250; return static_cast<float>(Metrics.Population);
-	case 7: Target = CleanPowerTarget; return MilestoneCleanPercent();
+	case 7: Target = CleanMilestoneTarget; return MilestoneCleanPercent();
 	case GCloseCoalMilestone: Target = 1; return IsCoalClosedByTown() ? 1.0f : 0.0f;
 	case 9:
 	{
-		int32 G7, G9, G11, G13;
-		GetGoalStars(G7, G9, G11, G13);
-		Target = 12;
-		return static_cast<float>(G7 + G9 + G11 + G13);
+		const FWindwardScores Scores = GetScores();
+		Target = QuotientMilestoneTarget;
+		return Scores.Month >= QuotientMilestoneFromMonth ? Scores.Quotient : 0.0f;
 	}
 	default: Target = 1; return 0;
 	}
@@ -5352,18 +5492,25 @@ float AWindwardSimulation::MilestoneValue(int32 Index, float& Target) const
 
 namespace
 {
-	struct FMilestoneText { const TCHAR* Title; const TCHAR* Hint; const TCHAR* Unit; };
+	/** {0} in a title is replaced by the target. */
+	struct FMilestoneText
+	{
+		const TCHAR* Title;
+		const TCHAR* Hint;
+		const TCHAR* Unit;
+		FString GetTitle(float Target) const { return FString(Title).Replace(TEXT("{0}"), *FString::SanitizeFloat(Target, 0)); }
+	};
 	const FMilestoneText GMilestones[] = {
 		{ TEXT("Build your first wind turbine"), TEXT("SDG 7: pick a turbine in Build and place it beside a road."), TEXT("") },
 		{ TEXT("Plant two parks"), TEXT("SDG 11: parks lift happiness and soak up smoke."), TEXT("") },
 		{ TEXT("Fit rooftop solar on 3 homes"), TEXT("SDG 7: Select tool, click a home, Add rooftop solar."), TEXT("") },
-		{ TEXT("Reach 25% clean power"), TEXT("SDG 7: more turbines and solar. Watch the power card."), TEXT("%") },
+		{ TEXT("Reach {0}% clean power"), TEXT("SDG 7: more turbines and solar. Watch the power card."), TEXT("%") },
 		{ TEXT("Insulate 5 homes"), TEXT("SDG 7 + 11: insulated homes use less power and are happier."), TEXT("") },
 		{ TEXT("Build a community battery"), TEXT("SDG 7: store spare sun and wind for the night."), TEXT("") },
 		{ TEXT("Grow to 250 people"), TEXT("SDG 11: zone homes along roads and keep people happy."), TEXT(" people") },
-		{ TEXT("Reach the clean power target"), TEXT("SDG 7: enough clean power to carry the town most hours."), TEXT("%") },
+		{ TEXT("Reach {0}% clean power"), TEXT("SDG 7: enough clean power to carry the town most hours."), TEXT("%") },
 		{ TEXT("Close the coal plant"), TEXT("SDG 13: Select tool, click the coal plant, announce it, then close it."), TEXT("") },
-		{ TEXT("Three stars on every goal"), TEXT("All four SDGs at their targets at once."), TEXT(" stars") },
+		{ TEXT("Quotient of {0} or more"), TEXT("All four SDGs together. Press G to see what holds a score back. Counts after the first year."), TEXT("") },
 	};
 }
 
@@ -5386,7 +5533,7 @@ void AWindwardSimulation::CheckMilestones()
 			return;
 		}
 		const FMilestoneText& M = GMilestones[MilestoneIndex];
-		Say(TEXT("Milestone reached"), M.Title, NAME_None);
+		Say(TEXT("Milestone reached"), *M.GetTitle(Target), NAME_None);
 		++MilestoneIndex;
 	}
 }
@@ -5402,7 +5549,7 @@ bool AWindwardSimulation::GetCurrentMilestone(FText& Title, FText& Hint, float& 
 	const FMilestoneText& M = GMilestones[MilestoneIndex];
 	float Target = 1.0f;
 	const float Value = MilestoneValue(MilestoneIndex, Target);
-	Title = FText::FromString(M.Title);
+	Title = FText::FromString(M.GetTitle(Target));
 	Hint = FText::FromString(M.Hint);
 	Progress = Target > 0.0f ? FMath::Clamp(Value / Target, 0.0f, 1.0f) : 0.0f;
 	ProgressText = FString::Printf(TEXT("%.0f / %.0f%s"), FMath::Min(Value, Target), Target, M.Unit);

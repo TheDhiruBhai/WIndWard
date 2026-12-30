@@ -98,6 +98,17 @@ enum class EWindwardOwner : uint8
 	Household
 };
 
+/** Given at the end of the game for the Quotient. */
+UENUM(BlueprintType)
+enum class EWindwardMedal : uint8
+{
+	None UMETA(DisplayName = "No medal"),
+	Bronze,
+	Silver,
+	Gold,
+	Platinum
+};
+
 /** Jobs on offer in town, by sector. */
 USTRUCT(BlueprintType)
 struct FWindwardJobs
@@ -268,6 +279,12 @@ struct FWindwardBuilding
 
 	int32 DistanceToSource = MAX_int32;
 
+	/** Homes: hours this month with power. */
+	int32 PoweredHoursThisMonth = 0;
+	/** Homes: energy wanted this month, and what the same households would have wanted at the start of the game (kWh). */
+	float MonthEnergyKWh = 0.0f;
+	float MonthStartEnergyKWh = 0.0f;
+
 	bool Contains(const FIntPoint& Cell) const
 	{
 		return Cell.X >= Origin.X && Cell.Y >= Origin.Y && Cell.X < Origin.X + Size.X && Cell.Y < Origin.Y + Size.Y;
@@ -373,6 +390,8 @@ struct FWindwardMonthReport
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 People = 0;
 	/** Simulated hours with a blackout somewhere in town (a month has 24, the first one 16). */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 BlackoutHours = 0;
+	/** Simulated hours in this month. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward") int32 Hours = 0;
 	/** Green loan still owed after this month's payment. */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") float LoanOwed = 0.0f;
 	/** Same as in the metrics, for this month's bills. */
@@ -384,6 +403,59 @@ struct FWindwardMonthReport
 	/** Approval if the election were held at this month end, and the opposition's strength. After families moved, as in the election. */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") float Approval = 0.0f;
 	UPROPERTY(BlueprintReadOnly, Category = "Windward") float Opposition = 0.0f;
+};
+
+/** One part of a goal's score. */
+USTRUCT(BlueprintType)
+struct FWindwardScorePart
+{
+	GENERATED_BODY()
+
+	/** Fixed name for code, logs and tests, e.g. "CleanPower". */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Scores") FName Key;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Scores") FText Label;
+	/** The figure behind the score, for the player. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Scores") FString Detail;
+	/** 0-100. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Scores") float Score = 0.0f;
+	/** Share of the goal's score (0-100). All parts of a goal together are 100. 0 = left out this month. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Scores") float Weight = 0.0f;
+};
+
+/** Score of one Sustainable Development Goal. */
+USTRUCT(BlueprintType)
+struct FWindwardGoalScore
+{
+	GENERATED_BODY()
+
+	/** 7, 9, 11 or 13. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Scores") int32 Goal = 0;
+	/** 0-100. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Scores") float Score = 0.0f;
+	/** Share of the Quotient (0-100). */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Scores") float Weight = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Scores") TArray<FWindwardScorePart> Parts;
+};
+
+/** All goal scores at one month end. */
+USTRUCT(BlueprintType)
+struct FWindwardScores
+{
+	GENERATED_BODY()
+
+	/** 1 = the first month of the game. 0 = no month has finished yet. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Scores") int32 Month = 0;
+	/** SDG 7, 9, 11 and 13. Empty until a month has finished. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Scores") TArray<FWindwardGoalScore> Goals;
+	/** The four goals together (0-100), rounded to one decimal so what the player reads is what the medals use. */
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Scores") float Quotient = 0.0f;
+
+	/** 0-100, or -1 if no month has finished yet. */
+	float GetGoal(int32 Goal) const
+	{
+		const FWindwardGoalScore* Found = Goals.FindByPredicate([Goal](const FWindwardGoalScore& G) { return G.Goal == Goal; });
+		return Found ? Found->Score : -1.0f;
+	}
 };
 
 /** One kind of income or cost in a month. */
@@ -595,6 +667,7 @@ struct FWindwardGameResult
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") TArray<FWindwardDistrictVote> Votes;
 	/** Clean share (0-100) of the power used in the last 12 months. */
 	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") float FinalYearCleanPercent = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Windward|Politics") EWindwardMedal Medal = EWindwardMedal::None;
 };
 
 /** One thing that can make the opposition stronger. */
@@ -1179,10 +1252,6 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics", meta = (ClampMin = "0", ClampMax = "100"))
 	float ReelectedAtApproval = 50.0f;
 
-	/** Clean power goal for the final year, shown on the end screen. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics", meta = (ClampMin = "0", ClampMax = "100"))
-	float FinalYearCleanTarget = 90.0f;
-
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Politics", meta = (ClampMin = "0"))
 	int32 MaxPromises = 3;
 
@@ -1327,8 +1396,9 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Zones")
 	float IndustryGrowsBelowJobsPercent = 90.0f;
 
+	/** The town's clean power target: the mark on the clean power card and the goal on the end screen. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Goals")
-	float CleanPowerTarget = 70.0f;
+	float CleanPowerTarget = 90.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Goals")
 	float JobsTarget = 85.0f;
@@ -1352,9 +1422,115 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Goals", meta = (ClampMin = "1"))
 	int32 CleanMilestoneMonths = 3;
 
-	/** The Goal 7 stars use the average of up to this many full months. */
+	/** An average in a goal score covers this many months, or as many as exist. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "1", ClampMax = "12"))
+	int32 ScoreMonths = 12;
+
+	/** Weights of the four goals in the Quotient. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "0", ClampMax = "100"))
+	float Goal7Weight = 30.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "0", ClampMax = "100"))
+	float Goal9Weight = 20.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "0", ClampMax = "100"))
+	float Goal11Weight = 25.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "0", ClampMax = "100"))
+	float Goal13Weight = 25.0f;
+
+	/** SDG 7: average clean power. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "0", ClampMax = "100"))
+	float ScoreCleanPowerWeight = 40.0f;
+
+	/** SDG 7: average share of hours without a blackout anywhere in town. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "0", ClampMax = "100"))
+	float ScoreNoBlackoutWeight = 30.0f;
+
+	/** SDG 7: energy used per household against the start. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "0", ClampMax = "100"))
+	float ScoreEnergyUseWeight = 15.0f;
+
+	/** SDG 7: homes with a bill of EnergyPoorAbovePercent of income or less. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "0", ClampMax = "100"))
+	float ScoreFairBillsWeight = 15.0f;
+
+	/** Energy use per household has to fall by this share for a score of 100. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "0.01", ClampMax = "1"))
+	float EnergyCutForFullScore = 0.3f;
+
+	/** SDG 9: employed against the larger of workers now and workers at the start. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "0", ClampMax = "100"))
+	float ScoreJobsWeight = 50.0f;
+
+	/** SDG 9: how far the coal plant is on its way out. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "0", ClampMax = "100"))
+	float ScoreCleanIndustryWeight = 50.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores")
+	TMap<EWindwardCoalStage, float> CoalStageScores = {
+		{ EWindwardCoalStage::Open, 0.0f }, { EWindwardCoalStage::Announced, 0.0f }, { EWindwardCoalStage::BackupOnly, 25.0f },
+		{ EWindwardCoalStage::Closed, 50.0f }, { EWindwardCoalStage::Repurposed, 100.0f } };
+
+	/** Clean industry score of a plant that the climate emergency (or F10) closed, also if its site is repurposed later. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "0", ClampMax = "100"))
+	float ForcedCloseScore = 0.0f;
+
+	/** SDG 11: 100 minus the pollution over lived-in homes. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "0", ClampMax = "100"))
+	float ScoreCleanAirWeight = 35.0f;
+
+	/** SDG 11: homes that are not energy poor. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "0", ClampMax = "100"))
+	float ScoreNotEnergyPoorWeight = 35.0f;
+
+	/** SDG 11: average Support. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "0", ClampMax = "100"))
+	float ScoreSupportWeight = 30.0f;
+
+	/** SDG 13: CO2 against what the budget allows by now. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "0", ClampMax = "100"))
+	float ScoreCarbonWeight = 50.0f;
+
+	/** SDG 13: flood defences finished. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "0", ClampMax = "100"))
+	float ScoreFloodWeight = 30.0f;
+
+	/** SDG 13: average Awareness. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "0", ClampMax = "100"))
+	float ScoreAwarenessWeight = 20.0f;
+
+	/** Carbon on track scores 0 at this share of the whole budget above the allowed CO2. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "0.01"))
+	float CarbonOverForZero = 0.25f;
+
+	/** Flood protection is left out before this month, and the other parts of SDG 13 share its weight. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "1"))
+	int32 FloodScoreFromMonth = 24;
+
+	/** Quotient needed at the end of the game for each medal. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "0", ClampMax = "100"))
+	float BronzeFrom = 40.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "0", ClampMax = "100"))
+	float SilverFrom = 60.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "0", ClampMax = "100"))
+	float GoldFrom = 80.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Scores", meta = (ClampMin = "0", ClampMax = "100"))
+	float PlatinumFrom = 95.0f;
+
+	/** Clean power for the last clean power milestone. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Goals", meta = (ClampMin = "0", ClampMax = "100"))
+	float CleanMilestoneTarget = 70.0f;
+
+	/** Quotient for the last milestone, which counts from the end of QuotientMilestoneFromMonth. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Goals", meta = (ClampMin = "0", ClampMax = "100"))
+	float QuotientMilestoneTarget = 80.0f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Goals", meta = (ClampMin = "1"))
-	int32 CleanStarsMonths = 12;
+	int32 QuotientMilestoneFromMonth = 12;
 
 	/** A month counts towards bankruptcy if it ends with money below minus this. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Windward|Tuning|Goals", meta = (ClampMin = "0"))
@@ -1525,7 +1701,7 @@ public:
 	void SetPaused(bool bInPaused) { bPaused = bInPaused; }
 
 	UFUNCTION(BlueprintPure, Category = "Windward|Time")
-	bool IsPaused() const { return bPaused || bChoosingPromises || GetOpenEvent(); }
+	bool IsPaused() const { return bPaused || bChoosingPromises || IsCardOpen(); }
 
 	/** 1, 2, 4 or 8. */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Time")
@@ -1541,9 +1717,16 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Windward|Debug")
 	void ResetToStartingTown();
 
-	/** Runs the simulation forward instantly (testing and balancing). Event cards never stop it: see SetEventChoices. */
+	/**
+	 * Runs the simulation forward instantly (testing and balancing). Stops when a card waits for the player, and returns the hours done.
+	 * Only a run with -unattended answers cards itself: see SetEventChoices.
+	 */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Time")
-	void AdvanceHours(int32 Hours);
+	int32 AdvanceHours(int32 Hours);
+
+	/** True while a card with buttons is open. The clock waits for the player. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Time")
+	bool IsCardOpen() const { return GetOpenEvent() != nullptr; }
 
 	/** Runs the simulation to the end of the current month, answering event cards itself. False if the game was already over. */
 	UFUNCTION(BlueprintCallable, Category = "Windward|Time")
@@ -1551,7 +1734,19 @@ public:
 
 	/** Figures for the last finished month. */
 	UFUNCTION(BlueprintPure, Category = "Windward|Time")
-	FWindwardMonthReport GetLastMonthReport() const { return LastMonthReport; }
+	FWindwardMonthReport GetLastMonthReport() const { return ReportHistory.Num() > 0 ? ReportHistory.Last() : FWindwardMonthReport(); }
+
+	/** Goal scores at the last month end. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Scores")
+	FWindwardScores GetScores() const { return ScoreHistory.Num() > 0 ? ScoreHistory.Last() : FWindwardScores(); }
+
+	/** Medal for this Quotient. Only given at the end of the game: see GetGameResult. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Scores")
+	EWindwardMedal GetMedalFor(float Quotient) const;
+
+	/** Months from the start to the election. */
+	UFUNCTION(BlueprintPure, Category = "Windward|Time")
+	int32 GetTermMonths() const { return FMath::Max(1, EndYear - StartYear + 1) * 12; }
 
 	/** Money lines of the last finished month. Month is 0 if none has finished yet. */
 	UFUNCTION(BlueprintPure, Category = "Windward|Money")
@@ -1966,10 +2161,6 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Windward|Query")
 	void PreviewPlumeOfBuilding(int32 BuildingId, TArray<FIntPoint>& OutCells, TArray<float>& OutPollution) const;
 
-	/** 0-3 stars per goal, from the design doc scorecard rules. */
-	UFUNCTION(BlueprintPure, Category = "Windward|Query")
-	void GetGoalStars(int32& Goal7, int32& Goal9, int32& Goal11, int32& Goal13) const;
-
 protected:
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaTime) override;
@@ -1995,6 +2186,8 @@ private:
 	void StepOpposition();
 	/** State of a promise now. bAtElection also decides the ones that stay open until the election. */
 	EWindwardPromiseState JudgePromise(const FWindwardPromiseInfo& Info, bool bAtElection) const;
+	/** Works out the goal scores of the month that just ended. Called once a month, after its report and before families move. */
+	void StepScores();
 	/** Called every hour and month. A broken promise stays broken. */
 	void UpdatePromises(bool bAtElection);
 	/** Average bill (% of income) over the last 12 months that had homes. -1 if there were none. */
@@ -2220,7 +2413,16 @@ private:
 	bool bClimateEmergency = false;
 	uint32 Seed = 1;
 	uint32 WeatherSeed = 1;
-	FWindwardMonthReport LastMonthReport;
+	/** Every finished month, oldest first. */
+	UPROPERTY()
+	TArray<FWindwardMonthReport> ReportHistory;
+	UPROPERTY()
+	TArray<FWindwardScores> ScoreHistory;
+	/** Workers in the starting town. */
+	int32 StartWorkers = 0;
+	/** Average power use of a household in the starting town (kW), by day and in the evening. */
+	float StartHouseholdDayKW = 0.0f;
+	float StartHouseholdEveningKW = 0.0f;
 	EWindwardTariff Tariff = EWindwardTariff::Fair;
 
 	// Green loan. The first two include what was borrowed this month; the "New" ones are only that part,
@@ -2281,7 +2483,7 @@ private:
 	/** See HasFlooded. */
 	UPROPERTY()
 	bool bFlooded = false;
-	/** True while a test command runs the clock. */
+	/** True while a run that must not stop at cards moves the clock: economy tests and -unattended. */
 	bool bAnswerEvents = false;
 
 	UPROPERTY()

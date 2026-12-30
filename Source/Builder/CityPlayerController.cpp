@@ -864,7 +864,10 @@ void ACityPlayerController::WindwardSkip(int32 Months)
 	{
 		SkipPromiseChoice();
 		Simulation->AdvanceHours(FMath::Clamp(Months, 1, 60) * Simulation->DaysPerMonth * 24);
-		ShowMessage(FString::Printf(TEXT("Skipped %d month%s."), Months, Months == 1 ? TEXT("") : TEXT("s")), FColor::White);
+		const bool bStopped = Simulation->IsCardOpen();
+		UE_LOG(LogTemp, Display, TEXT("WindwardSkip %d: %s month %d"), Months, bStopped ? TEXT("stopped at a card in") : TEXT("now in"), Simulation->GetCurrentLedger().Month);
+		ShowMessage(bStopped ? FString(TEXT("Stopped: a card needs your choice."))
+			: FString::Printf(TEXT("Skipped %d month%s."), Months, Months == 1 ? TEXT("") : TEXT("s")), FColor::White);
 	}
 }
 
@@ -1497,7 +1500,7 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed, co
 	Simulation->SetEventChoices(Found->EventChoices);
 
 	const FIntPoint GridSize(GridManager->GridSizeX, GridManager->GridSizeY);
-	FString Csv = TEXT("Month,Wind,Money,Net,CleanPercent,CO2Total,DemandMWh,CoalMWh,CleanMWh,Happiness,Workers,Employed,People,BlackoutHours,SoldMWh,LoanOwed,EnergyPoorPercent,AverageBillPercent,JobsFossil,JobsIndustry,JobsConstruction,JobsCleanOps,JobsServices,Retrained,Support,Awareness,Approval,Opposition\n");
+	FString Csv = TEXT("Month,Wind,Money,Net,CleanPercent,CO2Total,DemandMWh,CoalMWh,CleanMWh,Happiness,Workers,Employed,People,BlackoutHours,SoldMWh,LoanOwed,EnergyPoorPercent,AverageBillPercent,JobsFossil,JobsIndustry,JobsConstruction,JobsCleanOps,JobsServices,Retrained,Support,Awareness,Approval,Opposition,SDG7,SDG9,SDG11,SDG13,Quotient\n");
 	FString LedgerCsv = TEXT("Month,Key,Amount,OneOff\n");
 	int32 Rows = 0;
 	TArray<FEconStep> StepsLeft = Found->Steps;
@@ -1527,9 +1530,11 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed, co
 			break;
 		}
 		const FWindwardMonthReport R = Simulation->GetLastMonthReport();
-		Csv += FString::Printf(TEXT("%d,%s,%d,%d,%.1f,%.2f,%.2f,%.2f,%.2f,%.1f,%d,%d,%d,%d,%.2f,%.2f,%.1f,%.2f,%d,%d,%d,%d,%d,%d,%.2f,%.2f,%.2f,%.2f\n"), R.Month, EconWindName(R.Wind), R.Money, R.Net,
+		const FWindwardScores Scores = Simulation->GetScores();
+		Csv += FString::Printf(TEXT("%d,%s,%d,%d,%.1f,%.2f,%.2f,%.2f,%.2f,%.1f,%d,%d,%d,%d,%.2f,%.2f,%.1f,%.2f,%d,%d,%d,%d,%d,%d,%.2f,%.2f,%.2f,%.2f,%.1f,%.1f,%.1f,%.1f,%.1f\n"), R.Month, EconWindName(R.Wind), R.Money, R.Net,
 			R.CleanPercent, R.CO2TotalTonnes, R.DemandMWh, R.CoalMWh, R.CleanMWh, R.Happiness, R.Workers, R.Employed, R.People, R.BlackoutHours, R.SoldMWh, R.LoanOwed, R.EnergyPoorPercent, R.AverageBillPercent,
-			R.Jobs.Fossil, R.Jobs.Industry, R.Jobs.Construction, R.Jobs.CleanOperations, R.Jobs.Services, R.Retrained, R.Support, R.Awareness, R.Approval, R.Opposition);
+			R.Jobs.Fossil, R.Jobs.Industry, R.Jobs.Construction, R.Jobs.CleanOperations, R.Jobs.Services, R.Retrained, R.Support, R.Awareness, R.Approval, R.Opposition,
+			Scores.GetGoal(7), Scores.GetGoal(9), Scores.GetGoal(11), Scores.GetGoal(13), Scores.Quotient);
 		const FWindwardLedger Ledger = Simulation->GetLastLedger();
 		for (const FWindwardLedgerLine& L : Ledger.Lines)
 		{
@@ -1555,8 +1560,8 @@ void ACityPlayerController::WindwardEconTest(const FString& Plan, int32 Seed, co
 		}
 	}
 	const FWindwardMonthReport Last = Simulation->GetLastMonthReport();
-	UE_LOG(LogTemp, Display, TEXT("WindwardEconTest: %s seed %d%s | %d months | %s, approval %.1f | money %d | CO2 %.0f t | %d failed actions | %s"),
-		Found->Name, Simulation->RandomSeed, bNoEvents ? TEXT(" NoEvents") : TEXT(""), Rows, Simulation->GetGameResult().bWon ? TEXT("won") : TEXT("not won"), Last.Approval,
+	UE_LOG(LogTemp, Display, TEXT("WindwardEconTest: %s seed %d%s | %d months | %s, approval %.1f, Quotient %.1f | money %d | CO2 %.0f t | %d failed actions | %s"),
+		Found->Name, Simulation->RandomSeed, bNoEvents ? TEXT(" NoEvents") : TEXT(""), Rows, Simulation->GetGameResult().bWon ? TEXT("won") : TEXT("not won"), Last.Approval, Simulation->GetScores().Quotient,
 		Last.Money, Last.CO2TotalTonnes, FailedSteps, *File);
 }
 
